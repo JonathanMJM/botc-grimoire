@@ -1,0 +1,46 @@
+# ============================================================
+# Cloudflare Pages 自定义响应头（部署时自动生效）
+# 目的：保证中文内容 UTF-8 不乱码、MIME 正确、
+#       sw.js / index.html 不被 CDN 强缓存卡住新版本。
+# ============================================================
+
+# Service Worker 必须与浏览器实时对版本，禁止任何缓存
+/sw.js
+  Cache-Control: no-cache, no-store, must-revalidate
+  Content-Type: text/javascript; charset=utf-8
+
+# 入口 HTML 不缓存（否则更新后首页可能是旧的）
+/
+  Cache-Control: no-cache, must-revalidate
+  Content-Type: text/html; charset=utf-8
+/index.html
+  Cache-Control: no-cache, must-revalidate
+  Content-Type: text/html; charset=utf-8
+
+# PWA 清单：正确 MIME + UTF-8（短缓存即可）
+/manifest.webmanifest
+  Content-Type: application/manifest+json; charset=utf-8
+  Cache-Control: public, max-age=3600
+
+# 拼音码表：文本类型 + UTF-8，内容稳定可长缓存
+# （SW 版本号更新时会整体刷新，无需担心旧码表）
+/pinyin.txt
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=86400
+
+# JS / CSS / SVG / 剧本数据：UTF-8 + 1 小时短缓存，
+# 由 sw.js 的版本号机制负责强制换新的最终一致性
+/*.js
+  Content-Type: text/javascript; charset=utf-8
+/src/*.js
+  Content-Type: text/javascript; charset=utf-8
+  Cache-Control: public, max-age=3600
+/*.css
+  Content-Type: text/css; charset=utf-8
+  Cache-Control: public, max-age=3600
+/*.svg
+  Content-Type: image/svg+xml; charset=utf-8
+  Cache-Control: public, max-age=3600
+/*.json
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: public, max-age=3600

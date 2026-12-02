@@ -1,0 +1,9 @@
+{
+  "name": "botc-grimoire",
+  "version": "1.0.0",
+  "private": true,
+  "description": "血染钟楼 · 说书人电子魔典（纯前端离线应用）",
+  "scripts": {
+    "dev": "node server.js"
+  }
+}

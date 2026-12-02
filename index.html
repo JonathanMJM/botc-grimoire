@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B0D11">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%230B0D11' stroke='%23dc2626' stroke-width='2'/%3E%3Ctext x='16' y='22' font-size='16' text-anchor='middle' fill='%23f0b429'%3E血%3C/text%3E%3C/svg%3E">
+<title>血染钟楼 · 说书人电子魔典</title>
+<!-- PWA：离线可用 / 可添加到主屏（Cloudflare Pages 静态托管直接生效） -->
+<link rel="manifest" href="./manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="血染魔典">
+<link rel="apple-touch-icon" href="./icon.svg">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+
+<!-- 顶部栏 -->
+<header id="topbar">
+  <div class="tb-left">
+    <span id="tb-title">血染钟楼魔典</span>
+    <span id="tb-phase" class="phase-badge"></span>
+  </div>
+  <button id="btn-blackout" class="icon-btn" type="button" aria-label="一键黑屏防窥">⬛ 黑屏</button>
+</header>
+
+<main id="app">
+  <!-- 开局配置视图（独立整页网格布局） -->
+  <section id="view-setup" class="hidden"></section>
+
+  <!-- 对局视图：左侧席位矩阵（液态玻璃） + 右侧停靠夜序工作台 -->
+  <section id="view-game" class="hidden">
+    <div id="layout">
+      <div id="board-area">
+        <div id="status-bar"></div>
+        <div id="seat-grid" aria-label="玩家席位矩阵"></div>
+      </div>
+      <aside id="workbench" aria-label="停靠工作台">
+        <div id="wb-head">
+          <span id="wb-title">工作台</span>
+          <button id="wb-collapse" type="button" aria-label="折叠 / 展开工作台">▾</button>
+        </div>
+        <div id="wb-body"></div>
+      </aside>
+    </div>
+  </section>
+</main>
+
+<!-- RolePicker 底部停靠面板（开局配置阶段使用；对局中 RolePicker 停靠在工作台内） -->
+<div id="picker-sheet" class="hidden"></div>
+
+<!-- 全屏大字报（说书人主动点击、向线下玩家展示用） -->
+<div id="bigscreen" class="hidden"></div>
+
+<!-- 一键黑屏防窥 -->
+<div id="blackout" class="hidden" aria-label="黑屏中，点击任意处恢复"></div>
+
+<!-- 赛后复盘视图（全屏覆盖层） -->
+<div id="review-sheet" class="hidden"></div>
+
+<script src="./src/pinyin.js"></script>
+<script src="./src/data_tb.js"></script>
+<script src="./src/data_scripts.js"></script>
+<script src="./src/engine.js"></script>
+<script src="./src/ui.js"></script>
+<script src="./src/main.js"></script>
+<script>
+/* Service Worker 注册（仅 https / localhost 环境生效；file:// 打开自动跳过） */
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('./sw.js').catch(function () { /* 离线能力不可用时静默降级 */ });
+  });
+}
+</script>
+</body>
+</html>

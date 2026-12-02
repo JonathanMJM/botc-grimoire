@@ -1,0 +1,16 @@
+{
+  "name": "血染钟楼 · 说书人电子魔典",
+  "short_name": "血染魔典",
+  "description": "血染钟楼（Blood on the Clocktower）说书人专用电子魔典：配板、夜序、魔典、复盘，纯离线可用。",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0B0D11",
+  "theme_color": "#0B0D11",
+  "icons": [
+    { "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}
