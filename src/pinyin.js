@@ -3,8 +3,8 @@
    ------------------------------------------------------------
    · parsePinyinTxt(rawText)：解析 `U+XXXX: pīnyīn1,pīnyīn2 # 汉字`
      → Map<码点 number, 去声调小写拼音数组 string[]>
-   · 加载策略：localStorage 缓存 → fetch('./pinyin.txt') →
-     角色选择器内一键选择本地文件兜底（解析后写回缓存）
+   · 加载策略：内置 BOTC.PINYIN_TEXT → localStorage 缓存 → fetch('./pinyin.txt') →
+     角色选择器内本地文件兜底；内置码表使首次打开、离线与 file:// 均可直接搜索
    · 首字母 = 词组映射（血染常见多音/惯读）∪ 逐字读音首字母笛卡尔积
    不依赖任何其他模块；暴露 BOTC.Pinyin。
    ============================================================ */
@@ -72,7 +72,7 @@ window.BOTC = window.BOTC || {};
 
   /* —— 运行时状态 —— */
   var MAP = null;          // Map<number, string[]>
-  var source = null;       // 'cache' | 'fetch' | 'file' | null
+  var source = null;       // 'embedded' | 'cache' | 'fetch' | 'file' | null
   var initPromise = null;
   var roleInitCache = new Map(); // roleId+name → string[] 首字母组合
 
@@ -105,10 +105,14 @@ window.BOTC = window.BOTC || {};
     } catch (e) { return false; } // 超配额等：内存仍可用，只是不持久化
   }
 
-  /* —— 初始化：localStorage → fetch('./pinyin.txt') —— */
+  /* —— 初始化：完整内置码表优先；缓存、网络与本地文件仅作兼容兜底 —— */
   function init() {
     if (initPromise) return initPromise;
     initPromise = new Promise(function (resolve) {
+      if (typeof BOTC.PINYIN_TEXT === 'string' && BOTC.PINYIN_TEXT.length) {
+        var embedded = parsePinyinTxt(BOTC.PINYIN_TEXT);
+        if (embedded.size) { setMap(embedded, 'embedded'); resolve(true); return; }
+      }
       var cached = readCache();
       if (cached) { setMap(cached, 'cache'); resolve(true); return; }
       if (typeof fetch !== 'function') { resolve(false); return; }
@@ -121,7 +125,7 @@ window.BOTC = window.BOTC || {};
         setMap(map, 'fetch');
         writeCache(map);
         resolve(true);
-      }).catch(function () { resolve(false); }); // file:// 等场景失败 → 走文件兜底
+      }).catch(function () { resolve(false); });
     });
     return initPromise;
   }

@@ -12,6 +12,7 @@ BOTC.UI = (function () {
   'use strict';
 
   var E = BOTC.Engine;
+  var R = BOTC.Rules;
   var LS_KEY = 'botc-grimoire-v1';
 
   var App = {
@@ -74,7 +75,7 @@ BOTC.UI = (function () {
     pithag:       { excludeSelf: false, allowDead: false, max: 1 },
     eviltwin:     { excludeSelf: true,  allowDead: false, max: 1 }, // 镜像双子：选善良双子
     seamstress:   { excludeSelf: true,  allowDead: true,  max: 2 }, // 女裁缝：选另外 2 人
-    dreamer:      { excludeSelf: true,  allowDead: false, max: 1 }, // 筑梦师：选 1 名存活玩家
+    dreamer:      { excludeSelf: true,  allowDead: false, max: 1, noTravelers: true }, // 筑梦师：排自己及旅行者
     sage:         { excludeSelf: false, allowDead: true,  max: 2 }, // 贤者：选 2 人组信息
     courtier:     { excludeSelf: false, allowDead: true,  max: 0 }, // 侍臣：选角色不选人
     philosopher:  { excludeSelf: false, allowDead: true,  max: 0 }, // 哲学家：选角色不选人
@@ -87,6 +88,7 @@ BOTC.UI = (function () {
       excludeSelf: !!r.excludeSelf,
       allowDead: r.allowDead != null ? r.allowDead : false,
       onlyDead: !!r.onlyDead,
+      noTravelers: !!r.noTravelers,
       max: r.max != null ? r.max : 2,
     };
   }
@@ -123,6 +125,7 @@ BOTC.UI = (function () {
   }
   function save() {
     if (App.state) {
+      R.reconcile(App.state);
       try { localStorage.setItem(LS_KEY, JSON.stringify(App.state)); } catch (e) {}
     }
   }
@@ -134,15 +137,23 @@ BOTC.UI = (function () {
     s.nightWoken = s.nightWoken || [];              // 今晚实际被唤醒名单（侍女/数学家）
     s.mastermindFinalDay = s.mastermindFinalDay || null; // 主谋：额外最后一日（第 N 天）
     s.fangguJumped = !!s.fangguJumped;              // 方古：转化"限一次"全场标记
+    s.nightSuppressed = s.nightSuppressed || {};
+    s.mathEvents = s.mathEvents || [];
+    s.roleHistory = s.roleHistory || [];
+    s.jugglerGuesses = s.jugglerGuesses || [];
     s.players.forEach(function (p) {
       p.statuses = p.statuses || {};
       if (typeof p.statuses.drunk !== 'boolean') p.statuses.drunk = false;
       if (typeof p.statuses.diedToday !== 'boolean') p.statuses.diedToday = false;
       if (typeof p.statuses.diedTonight !== 'boolean') p.statuses.diedTonight = false;
-      p.poisonBy = p.poisonBy || null;              // 中毒来源（poisoner/pukka/nodashii/vigor/snake/manual）
-      p.zombieFakedDeath = !!p.zombieFakedDeath;   // 僵怖：已触发假死
+      p.poisonBy = p.poisonBy || null;              // 兼容旧存档的单一毒源字段
+      p.poisonSources = p.poisonSources || {};
+      if (p.statuses.poisoned && !Object.keys(p.poisonSources).length) {
+        p.poisonSources[p.poisonBy || 'manual'] = true;
+      }
       p.fabledMarks = p.fabledMarks || [];
       p.extraMarks = p.extraMarks || [];
+      p.zombieFakedDeath = !!p.zombieFakedDeath;
       if (p.statuses.protectedTonight && !p.protectBy) {
         p.protectBy = E.sourceInPlay(s, 'monk') ? 'monk' :
           (E.sourceInPlay(s, 'innkeeper') ? 'innkeeper' : 'manual');
@@ -523,6 +534,11 @@ BOTC.UI = (function () {
     if (mayor) prompts.push(mayor);
     var mm = E.checkMastermindPrompt(s);
     if (mm) prompts.push(mm);
+    var demonAlive = s.players.some(function (p) { var r = E.roleOf(p); return !E.isDeadForRule(p) && r && r.team === 'demon'; });
+    if (!demonAlive && R.evilTwinBlocksGood(s)) {
+      var twins = R.evilTwinPair(s);
+      prompts.push({ winner: 'info', reason: '镜像双子规则：善良双子（' + twins.good.seat + '号）与邪恶双子（' + twins.evil.seat + '号）均存活，且邪恶双子能力正常，善良阵营暂时无法获胜。' });
+    }
 
     prompts.forEach(function (wp) {
       var key = wp.winner + ':' + wp.reason;
@@ -530,7 +546,7 @@ BOTC.UI = (function () {
       var isInfo = (wp.winner === 'info');
       var box = el('div', 'win-banner' + (isInfo ? ' info' : ''),
         '<span class="wb-flag">' + (isInfo ? '📜' : '⚑') + '</span><b>' +
-        (isInfo ? '规则提示【主谋】' : (wp.winner === 'good' ? '可能达成【善良阵营胜利】' : '可能达成【邪恶阵营胜利】')) +
+        (isInfo ? '规则提示【特殊角色】' : (wp.winner === 'good' ? '可能达成【善良阵营胜利】' : '可能达成【邪恶阵营胜利】')) +
         '</b><br><span class="wb-reason">' + esc(wp.reason) + '</span>');
       var row = el('div', 'btn-row');
       if (!isInfo) {
@@ -641,7 +657,7 @@ BOTC.UI = (function () {
     var cursed = [];
     s.players.forEach(function (p) {
       (p.extraMarks || []).forEach(function (m) {
-        if ((m.label || '').indexOf('疯狂：') === 0) madness.push(fmtPlayer(p) + ' → ' + m.label);
+        if (m.key === 'madness' || (m.label || '').indexOf('疯狂：') === 0) madness.push({ player: p, mark: m });
         if ((m.label || '').indexOf('被诅咒') >= 0) cursed.push(fmtPlayer(p));
       });
     });
@@ -840,11 +856,30 @@ BOTC.UI = (function () {
     }
 
     /* 疯狂名单（洗脑师）与被诅咒名单（女巫） */
-    if (madness.length) {
-      card.appendChild(el('div', 'info-ref',
-        '<span class="ref-label">🌀 疯狂名单（洗脑师）— 违反者可能被处决</span>' +
-        madness.map(esc).join('<br>')));
-    }
+    madness.forEach(function (entry) {
+      var p = entry.player, m = entry.mark;
+      var box = el('div', m.compliance === 'broken' ? 'alert-banner' : 'info-ref');
+      box.appendChild(el('div', '', '<span class="ref-label">🌀 洗脑师疯狂：' + esc(fmtPlayer(p)) + '</span>' +
+        esc(m.label) + '（' + ({ ok: '已遵守', broken: '未遵守', ignored: '已忽略' }[m.compliance] || '待裁定') + '）'));
+      var seg = el('div', 'seg');
+      [['ok', '✔ 已遵守'], ['broken', '⚠ 未遵守'], ['pending', '待裁定']].forEach(function (opt) {
+        var b = el('button', m.compliance === opt[0] || (!m.compliance && opt[0] === 'pending') ? 'on' : '', opt[1]);
+        b.type = 'button';
+        b.addEventListener('click', function () {
+          E.snapshot(s); m.compliance = opt[0];
+          E.log(s, fmtPlayer(p) + ' 的疯狂状态记录为：' + opt[1] + '。', 'manual'); save(); renderAll();
+        });
+        seg.appendChild(b);
+      });
+      box.appendChild(seg);
+      var actions = el('div', 'btn-row');
+      var exe = el('button', 'btn confirm-danger', '⚖️ 处决确认'); exe.type = 'button';
+      exe.addEventListener('click', function () { App.editSeat = p.seat; App.confirmExe = p.seat; App.wbMode = 'edit'; renderAll(); });
+      var ignore = el('button', 'btn btn-ghost', '无视风险继续'); ignore.type = 'button';
+      ignore.addEventListener('click', function () { E.snapshot(s); m.compliance = 'ignored'; save(); renderAll(); });
+      actions.appendChild(exe); actions.appendChild(ignore); box.appendChild(actions);
+      card.appendChild(box);
+    });
     if (cursed.length) {
       card.appendChild(el('div', 'info-ref',
         '<span class="ref-label">🧙 被诅咒名单（女巫）— 提名即可能死亡</span>' +
@@ -852,6 +887,13 @@ BOTC.UI = (function () {
     }
 
     /* 线下裁定提示 */
+    if (inPlay('mutant')) {
+      triSeg(card, '🤐 畸形秀演员：今天是否疯狂证明自己是外来者', dr.mutantStatus || null, function (v) {
+        E.snapshot(s); dr.mutantStatus = v;
+        E.log(s, '畸形秀演员白天疯狂状态：' + (v === 'yes' ? '声称外来者，可能被处决' : v === 'no' ? '未声称外来者' : '未记录') + '。', 'manual');
+        save(); renderAll();
+      });
+    }
     var hints = [];
     if (inPlay('artist')) hints.push('🎨 艺术家：每天一次私下提问（是/否题），由说书人线下作答。');
     if (inPlay('savant')) hints.push('📚 博学者：每天两条信息（一真一假），由说书人线下给出。');
@@ -1012,56 +1054,102 @@ BOTC.UI = (function () {
      ============================================================ */
   function enterNight() {
     var s = App.state;
+    if (!s || s.gameOver) return;
+    var checks = [];
+    if (s.mastermindFinalDay && s.dayCount === s.mastermindFinalDay && !(s.dayRecords && s.dayRecords.execAttempt)) {
+      checks.push(function (next) {
+        enqueueRuleModal(function () {
+          openRuleConfirm({
+            icon: '📜', title: '主谋规则：最后一日结局',
+            sub: '主谋的额外最后一日（第 ' + s.dayCount + ' 天）已结束，且今天无人被处决。',
+            lines: ['官方规则：最后一日无人被处决，善良阵营获胜。'],
+            options: [
+              { label: '😇 确认善良获胜并复盘', cls: 'btn btn-primary', onPick: function () {
+                E.snapshot(s); E.endGame(s, 'good'); save(); renderAll(); openReview();
+              } },
+              { label: '无视风险继续', cls: 'btn btn-ghost', onPick: function () {
+                E.log(s, '主谋最后一日无人被处决，但说书人裁定游戏继续。', 'status'); save(); next();
+              } },
+            ],
+          });
+        });
+      });
+    }
+    if (R.vortoxActive(s) && s.dayCount > 0 && !(s.dayRecords && s.dayRecords.execAttempt)) {
+      checks.push(function (next) {
+        enqueueRuleModal(function () {
+          openRuleConfirm({
+            icon: '🌀', title: '涡流在场：今天无人被处决',
+            sub: '涡流在场且清醒健康，第 ' + s.dayCount + ' 天没有任何玩家被处决。邪恶阵营获胜！',
+            lines: ['处决即使被保护而未造成死亡，也已计入“今天有人被处决”。'],
+            options: [
+              { label: '😈 确认邪恶获胜并复盘', cls: 'btn confirm-danger', onPick: function () {
+                E.snapshot(s); E.endGame(s, 'evil'); save(); renderAll(); openReview();
+              } },
+              { label: '无视风险继续', cls: 'btn btn-ghost', onPick: function () {
+                E.log(s, '涡流规则：第 ' + s.dayCount + ' 天无人被处决，但说书人裁定游戏继续。', 'status'); save(); next();
+              } },
+            ],
+          });
+        });
+      });
+    }
+    s.players.forEach(function (target) {
+      var m = R.mark(target, 'madness');
+      if (!m || E.isDeadForRule(target) || (m.day != null && m.day !== s.dayCount) || m.compliance === 'ok' || m.compliance === 'ignored') return;
+      checks.push(function (next) {
+        enqueueRuleModal(function () {
+          openRuleConfirm({
+            icon: '🌀', title: '洗脑师疯狂检查：' + fmtPlayer(target),
+            sub: '目标需疯狂证明自己是「' + ((BOTC.roleById(m.roleId) || {}).name || String(m.label).replace('疯狂：', '')) + '」。今天是否满足要求？',
+            lines: ['今晚仍需继续疯狂。若未满足要求，可前往处决确认；任何分支都不会锁死流程。'],
+            options: [
+              { label: '已疯狂/已处理，继续入夜', cls: 'btn btn-primary', onPick: function () {
+                E.snapshot(s); m.compliance = 'ok'; E.log(s, fmtPlayer(target) + ' 的洗脑师疯狂要求已确认。', 'status'); save(); next();
+              } },
+              { label: '未疯狂：前往处决确认', cls: 'btn confirm-danger', onPick: function () {
+                m.compliance = 'broken'; App.editSeat = target.seat; App.confirmExe = target.seat; App.wbMode = 'edit'; save(); renderAll();
+              } },
+              { label: '无视风险继续', cls: 'btn btn-ghost', onPick: function () {
+                E.snapshot(s); m.compliance = 'ignored'; E.log(s, fmtPlayer(target) + ' 的疯狂异常被说书人忽略，流程继续。', 'status'); save(); next();
+              } },
+            ],
+          });
+        });
+      });
+    });
+    var mutant = s.players.find(function (p) { return p.trueRoleId === 'mutant' && !E.isDeadForRule(p); });
+    if (mutant && s.dayRecords && s.dayRecords.mutantStatus === 'yes') {
+      checks.push(function (next) {
+        enqueueRuleModal(function () {
+          openRuleConfirm({
+            icon: '🤐', title: '畸形秀演员疯狂提醒',
+            sub: fmtPlayer(mutant) + ' 今天疯狂证明了自己是外来者，可能被处决。',
+            options: [
+              { label: '前往处决确认', cls: 'btn confirm-danger', onPick: function () {
+                App.editSeat = mutant.seat; App.confirmExe = mutant.seat; App.wbMode = 'edit'; renderAll();
+              } },
+              { label: '无视风险继续', cls: 'btn btn-ghost', onPick: next },
+            ],
+          });
+        });
+      });
+    }
+    function runNext() {
+      var check = checks.shift();
+      if (check) check(runNext); else actuallyEnterNight();
+    }
+    runNext();
+  }
+
+  function actuallyEnterNight() {
+    var s = App.state;
     E.snapshot(s);
     E.startNight(s);
+    R.beginNight(s);
     App.nightCtx = null; App.pick = null; App.pickSuspended = false; App.editSeat = null;
     App.wbMode = 'night';
     save(); renderAll();
-    /* 主谋最后一日：无人被处决 → 善良阵营获胜（官方：最后一日无人被处决或邪恶玩家被处决，善良胜） */
-    if (!s.gameOver && s.mastermindFinalDay && s.dayCount === s.mastermindFinalDay &&
-        !(s.dayRecords && s.dayRecords.execAttempt)) {
-      enqueueRuleModal(function () {
-        openRuleConfirm({
-          icon: '📜', title: '主谋规则：最后一日结局',
-          sub: '主谋的额外最后一日（第 ' + s.dayCount + ' 天）已经结束，且今天无人被处决。',
-          lines: ['官方规则：最后一日无人被处决（或邪恶玩家被处决），善良阵营获胜。'],
-          options: [
-            { label: '😇 记录善良胜利并复盘', cls: 'btn btn-primary', onPick: function () {
-              E.snapshot(s);
-              E.endGame(s, 'good');
-              save(); renderAll(); openReview();
-            } },
-            { label: '继续游戏（说书人改判）', cls: 'btn btn-ghost', onPick: function () {
-              E.log(s, '主谋最后一日无人被处决，但说书人裁定游戏继续。', 'status');
-              save();
-            } },
-          ],
-        });
-      });
-    }
-    /* 涡流规则：今天白天无人被处决 → 邪恶阵营获胜（说书人可改判继续） */
-    var vortoxOn = s.players.some(function (p) {
-      return p.alive && p.trueRoleId === 'vortox' && !p.statuses.drunk && !p.statuses.poisoned;
-    });
-    if (vortoxOn && s.dayCount > 0 && s.executedToday == null && !s.gameOver) {
-      enqueueRuleModal(function () {
-        openRuleConfirm({
-          icon: '🌀', title: '涡流规则：结局判定',
-          sub: '涡流在场且清醒，而今天（第 ' + s.dayCount + ' 天）没有任何玩家被处决。',
-          lines: ['官方规则：涡流存活期间，每天必须有人被处决，否则邪恶阵营获胜。'],
-          options: [
-            { label: '😈 判定邪恶获胜', cls: 'btn confirm-danger', onPick: function () {
-              App.winPrompt = { winner: 'evil', reason: '涡流规则：第 ' + s.dayCount + ' 天无人被处决' };
-              renderAll();
-            } },
-            { label: '继续游戏（说书人改判）', cls: 'btn btn-ghost', onPick: function () {
-              E.log(s, '涡流规则：第 ' + s.dayCount + ' 天无人被处决，但说书人裁定游戏继续。', 'status');
-              save();
-            } },
-          ],
-        });
-      });
-    }
   }
 
   /* 夜晚结束 → 强制死亡结算弹窗 → 确认后才进入白天 */
@@ -1079,8 +1167,8 @@ BOTC.UI = (function () {
 
     var overlay = el('div', 'ds-overlay'); overlay.id = 'death-modal';
     var box = el('div', 'ds-box');
-    box.appendChild(el('div', 'ds-title', '🌙 第 ' + s.nightCount + ' 夜 · 今夜死亡结算'));
-    box.appendChild(el('div', 'ds-sub', '请向全场宣布以下名单，确认无误后进入白天：'));
+    box.appendChild(el('div', 'ds-title', '🌙 第 ' + s.nightCount + ' 夜 · 【今晚死亡结算确认】'));
+    box.appendChild(el('div', 'ds-sub', '请核对今晚死亡、复活、角色与状态变化。只有点击【确定】后才正式进入白天：'));
 
     if (!deaths.length) {
       box.appendChild(el('div', 'ds-none', '🕊️ 今晚无人死亡。'));
@@ -1090,6 +1178,21 @@ BOTC.UI = (function () {
           '💀 <b>' + esc(E.tag(p)) + '</b><span class="ds-cause">' +
           esc(p.deathCause || '夜间死亡') + '</span>'));
       });
+    }
+    var changes = R.nightChanges(s);
+    changes.revives.forEach(function (entry) {
+      box.appendChild(el('div', 'ds-item', '❤️ <b>' + esc(fmtPlayer(entry.player)) + '</b><span class="ds-cause">复活或取消今夜待死</span>'));
+    });
+    changes.roles.forEach(function (entry) {
+      var history = (s.roleHistory || []).filter(function (h) { return h.seat === entry.player.seat && h.night === s.nightCount; }).pop();
+      box.appendChild(el('div', 'ds-item', '🎭 <b>' + esc(fmtPlayer(entry.player)) + '</b><span class="ds-cause">' +
+        esc((entry.from ? entry.from.name : '?') + ' → ' + (entry.to ? entry.to.name : '?') + '（' + (history ? history.reason : '角色转换') + '）') + '</span>'));
+    });
+    changes.statuses.forEach(function (entry) {
+      box.appendChild(el('div', 'ds-note', '🏷️ ' + esc(fmtPlayer(entry.player) + '：' + entry.text)));
+    });
+    if (R.vortoxActive(s)) {
+      box.appendChild(el('div', 'alert-banner', '<span class="alert-title">🌀 涡流假信息结算提醒</span>今晚善良信息位均已显示假信息警示；请核对实际给出的信息，并按数学家参考记录能力异常。'));
     }
     if (protectedOnes.length) {
       box.appendChild(el('div', 'ds-note',
@@ -1143,7 +1246,7 @@ BOTC.UI = (function () {
     var row = el('div', 'ds-actions');
     var back = el('button', 'btn btn-ghost', '← 返回检查魔典'); back.type = 'button';
     back.addEventListener('click', closeDeathSettlement);
-    var ok = el('button', 'btn btn-amber', '✔ 确认无误，进入第 ' + (s.dayCount + 1) + ' 天'); ok.type = 'button';
+    var ok = el('button', 'btn btn-amber', '✔ 确定，进入第 ' + (s.dayCount + 1) + ' 天'); ok.type = 'button';
     ok.addEventListener('click', function () {
       closeDeathSettlement();
       enterDay();
@@ -1228,6 +1331,10 @@ BOTC.UI = (function () {
           cOpts.blockSeats = App.state.players.filter(function (x) { return !E.isDeadForRule(x); })
             .map(function (x) { return x.seat; });
         }
+        if (rules.noTravelers) {
+          cOpts.blockSeats = App.state.players.filter(function (x) { return x.isTraveler; })
+            .map(function (x) { return x.seat; });
+        }
         mk(rules.max, cOpts);
       }
     } else if (wake === 'generic') {
@@ -1297,7 +1404,7 @@ BOTC.UI = (function () {
 
     var role = BOTC.roleById(step.roleId);
     var p = E.seatOf(s, step.seat);
-    var deadSkip = E.isDeadForRule(p) && !step.deadWake;
+    var deadSkip = E.isDeadForRule(p) && !step.deadWake && !R.vigorPuppetActs(s, p);
 
     card.appendChild(el('div', 'night-role-title',
       role.name + ' · ' + esc(fmtPlayer(p))));
@@ -1331,13 +1438,12 @@ BOTC.UI = (function () {
         '<span class="alert-title">⚠ 高危异常提醒</span>' + warns.map(esc).join('<br>')));
     }
 
-    /* —— 涡流全局：其存活且清醒时，今晚所有信息必须为假 —— */
-    var vortoxOn = s.players.some(function (x) {
-      return !E.isDeadForRule(x) && x.trueRoleId === 'vortox' && !x.statuses.drunk && !x.statuses.poisoned;
-    });
-    if (vortoxOn && role.id !== 'vortox' && !step.isDrunkBelief) {
+    /* —— 涡流全局：善良信息位获得假信息；效果类技能不显示无关横幅 —— */
+    var infoReceiver = !E.isEvil(p) && (INFO_FLOW_ROLES[role.id] ||
+      role.wake === 'info' || role.wake === 'select2' || role.wake === 'select-info');
+    if (R.vortoxActive(s) && infoReceiver && !step.isDrunkBelief) {
       card.appendChild(el('div', 'alert-banner',
-        '<span class="alert-title">🌀 涡流在场</span>涡流存活且清醒：今晚所有信息类技能给出的信息必须为【假】。'));
+        '<span class="alert-title">🌀 涡流假信息</span>涡流存活且清醒：本次善良角色信息必须为【假】。系统展示的是实际盘面参考，请勿直接照给。'));
     }
 
     /* —— 交互区 —— */
@@ -1401,6 +1507,7 @@ BOTC.UI = (function () {
       var chip = el('button', 'seat-chip' + (deadForRule ? ' dead-chip' : ''), String(p.seat));
       chip.type = 'button';
       chip.disabled = (opts.excludeSeat === p.seat) ||
+        (opts.blockSeats && opts.blockSeats.indexOf(p.seat) >= 0) ||
         (opts.onlyDead ? !deadForRule : (deadForRule && !opts.allowDead));
       if (App.pick && App.pick.seats.indexOf(p.seat) >= 0) {
         chip.classList.add('selected');
@@ -1855,6 +1962,8 @@ BOTC.UI = (function () {
       allowDead: rules.allowDead, amber: true,
       excludeSeat: rules.excludeSelf ? step.seat : null,
       onlyDead: rules.onlyDead,
+      blockSeats: rules.noTravelers ? App.state.players.filter(function (x) { return x.isTraveler; })
+        .map(function (x) { return x.seat; }) : null,
     };
     if (extra) Object.keys(extra).forEach(function (k) { opts[k] = extra[k]; });
     buildSeatChips(card, opts);
@@ -2345,7 +2454,7 @@ BOTC.UI = (function () {
   CUSTOM_WAKE.fanggu = function (card, step, ctx, role, p) {
     card.appendChild(el('div', 'hint', '点选 1 名存活玩家。官方规则：若击杀的是【外来者】且本局尚未转化过，改为【原方古死亡】，该外来者存活并变成邪恶的新方古（每局限一次）。'));
     customChips(card, step, role);
-    if (App.state.fangguJumped) card.appendChild(el('div', 'grey-note', '方古的转化能力本局已使用（"限一次"标记全场持续，此后外来者正常死亡）。'));
+    if (App.state.fangguJumped) card.appendChild(el('div', 'alert-banner', '<span class="alert-title">🦇 方古已转移过</span>本局方古已成功转移一次，本次即使命中外来者也不再转移，按普通袭击结算。'));
     if (ctx.seats.length) {
       var t = E.seatOf(App.state, ctx.seats[0]);
       var tr = E.roleOf(t);
@@ -2375,16 +2484,17 @@ BOTC.UI = (function () {
           options: [
             { label: '🦇 按官方转化：外来者变新方古，原方古死亡', cls: 'btn confirm-danger', onPick: function () {
               E.snapshot(s);
-              t.trueRoleId = 'fanggu';
-              t.displayRoleId = null;
+              R.changeRole(s, t.seat, 'fanggu', { reason: '方古首次转移' });
+              R.suppressRole(s, t.seat, 'fanggu');
               addMark(t, 'fanggu2', '🦇 新生代方古（邪恶）');
               s.fangguJumped = true;
               E.log(s, '方古转化：' + fmtPlayer(t) + ' 存活并成为邪恶的新方古；原方古（' + p.seat + '号）代替其死亡。', 'status');
               save(); renderAll();
               requestKill(p.seat, '方古转化：原方古代替死亡', { noSnapshot: true });
             } },
-            { label: '不转化：按普通袭击结算（外来者死亡）', cls: 'btn btn-ghost', onPick: function () {
+            { label: '无视风险继续：不转化，按普通袭击结算', cls: 'btn btn-ghost', onPick: function () {
               E.log(s, '方古杀死外来者但未转化（说书人裁定/保护判定）。', 'status');
+              t.killedByDemonSeat = p.seat;
               requestKill(t.seat, '方古夜间攻击', { noSnapshot: true });
             } },
           ],
@@ -2393,28 +2503,46 @@ BOTC.UI = (function () {
       return;
     }
     E.log(s, '方古（' + p.seat + '号）袭击 ' + fmtPlayer(t) + '。', 'night');
+    t.killedByDemonSeat = p.seat;
     requestKill(t.seat, '方古夜间攻击', { noSnapshot: true });
   };
 
   CUSTOM_WAKE.vigormortis = function (card, step, ctx, role, p) {
-    card.appendChild(el('div', 'hint', '点选 1 名存活玩家死亡；若其为爪牙，其保留能力且其一名存活镇民邻居中毒（确认后弹窗指定）。'));
+    card.appendChild(el('div', 'hint', '点选 1 名存活玩家死亡；若其为爪牙，其保留能力且左右邻近镇民之一中毒（含已死亡镇民）。'));
     customChips(card, step, role);
+    if (ctx.seats.length) {
+      var t = E.seatOf(App.state, ctx.seats[0]);
+      var tr = E.roleOf(t);
+      if (tr && tr.team === 'minion') {
+        card.appendChild(el('div', 'alert-banner', '<span class="alert-title">💀 亡骨魔击杀爪牙</span>该爪牙保留能力且不会再次死亡；确认后必须选择一名邻近镇民中毒，或无视风险稍后手动处理。'));
+      }
+    }
   };
   CUSTOM_CONFIRM.vigormortis = function (s, step, ctx, role, p) {
     if (!ctx.seats.length) { E.log(s, '亡骨魔（' + p.seat + '号）今晚未袭击。', 'night'); return; }
     var t = E.seatOf(s, ctx.seats[0]);
     var tr = E.roleOf(t);
     E.log(s, '亡骨魔（' + p.seat + '号）袭击 ' + fmtPlayer(t) + '。', 'night');
+    t.killedByDemonSeat = p.seat;
     requestKill(t.seat, '亡骨魔夜间攻击', {
       noSnapshot: true,
       onDone: function () {
         var t2 = E.seatOf(s, t.seat);
         if (!tr || tr.team !== 'minion' || !E.isDeadForRule(t2)) return;
-        /* 官方：被杀爪牙保留能力（亡骨魔存活期间仍参与夜序），其邻近两名镇民之一中毒（含已死亡镇民） */
-        addMark(t2, 'vigorkeep', '💀 亡骨魔傀儡（保留能力·不再死亡）');
+        /* 官方：被杀爪牙保留能力（亡骨魔存活且清醒健康期间），其邻近两名镇民之一中毒（含已死亡镇民） */
+        R.addMark(t2, 'vigorkeep', '💀 亡骨魔傀儡（保留能力·不再死亡）', { sourceSeat: p.seat });
         E.log(s, '亡骨魔杀死了爪牙 ' + fmtPlayer(t2) + '：其保留能力（挂载傀儡标记），且其一名镇民邻居中毒。', 'night');
         var nb = townsfolkNeighborsAnyOf(s, t2.seat);
-        if (!nb.length) { save(); renderAll(); return; }
+        if (!nb.length) {
+          enqueueRuleModal(function () {
+            openRuleConfirm({
+              icon: '💀', title: '亡骨魔：没有可中毒的镇民邻居',
+              lines: ['未找到邻近镇民。可稍后手动调整，当前夜序不会锁死。'],
+              options: [{ label: '无视风险继续', cls: 'btn btn-amber' }],
+            });
+          });
+          save(); renderAll(); return;
+        }
         enqueueRuleModal(function () {
           openRuleConfirm({
             icon: '💀', title: '亡骨魔：选择中毒的镇民邻居',
@@ -2423,12 +2551,12 @@ BOTC.UI = (function () {
             onPlayer: function (st) {
               var x = E.seatOf(s, st);
               E.snapshot(s);
-              E.setPoison(s, st, 'vigor');
-              addMark(x, 'vigor', '💀 亡骨魔之毒');
+              E.setPoison(s, st, 'vigor:' + p.seat);
+              R.addMark(x, 'vigor', '💀 亡骨魔之毒（来源 ' + p.seat + ' 号）', { sourceSeat: p.seat });
               E.log(s, fmtPlayer(x) + ' 因亡骨魔能力中毒（亡骨魔死亡或失去能力时康复）。', 'status');
               save(); renderAll();
             },
-            options: [{ label: '暂不指定（稍后手动挂中毒）', cls: 'btn btn-ghost' }],
+            options: [{ label: '无视风险继续（稍后手动挂中毒）', cls: 'btn btn-ghost' }],
           });
         });
       },
@@ -2450,26 +2578,18 @@ BOTC.UI = (function () {
   }
 
   CUSTOM_WAKE.nodashii = function (card, step, ctx, role, p) {
-    var s = App.state;
-    var nb = townsfolkNeighborsOf(s, p.seat);
+    var nb = R.nearestAliveTownsfolk(App.state, p.seat);
     if (nb.length) {
       refBox(card, '诺-达鲺最近的存活镇民（持续中毒）', nb.map(function (x) { return fmtPlayer(x); }));
     }
-    card.appendChild(el('div', 'hint', '点选 1 名存活玩家死亡；诺-达鲺左右两侧最近的存活镇民持续中毒（外来者/爪牙/恶魔会被跳过）。'));
+    card.appendChild(el('div', 'hint', '点选 1 名存活玩家死亡；诺-达鲺左右两侧最近的存活镇民持续中毒，死亡/复活/变身后自动重算。'));
     customChips(card, step, role);
   };
   CUSTOM_CONFIRM.nodashii = function (s, step, ctx, role, p) {
-    /* 诺-达鲺的毒随邻居动态重算：先解除上一晚的旧毒，再标记当前最近的存活镇民 */
-    E.clearPoisonBy(s, 'nodashii');
-    s.players.forEach(function (x) { removeMark(x, 'nodashii'); });
-    var nb = townsfolkNeighborsOf(s, p.seat);
-    nb.forEach(function (x) {
-      E.setPoison(s, x.seat, 'nodashii');
-      addMark(x, 'nodashii', '🐙 诺-达鲺之毒');
-    });
-    if (nb.length) E.log(s, '诺-达鲺的镇民邻居 ' + nb.map(function (x) { return x.seat + ' 号'; }).join('、') + ' 中毒（随邻居动态重算）。', 'night');
+    R.reconcile(s);
     if (ctx.seats.length) {
       var t = E.seatOf(s, ctx.seats[0]);
+      t.killedByDemonSeat = p.seat;
       E.log(s, '诺-达鲺（' + p.seat + '号）袭击 ' + fmtPlayer(t) + '。', 'night');
       requestKill(t.seat, '诺-达鲺夜间攻击', { noSnapshot: true });
     } else {
@@ -2487,6 +2607,7 @@ BOTC.UI = (function () {
     if (!ctx.seats.length) { E.log(s, '涡流（' + p.seat + '号）今晚未袭击。', 'night'); return; }
     var t = E.seatOf(s, ctx.seats[0]);
     E.log(s, '涡流（' + p.seat + '号）袭击 ' + fmtPlayer(t) + '。', 'night');
+    t.killedByDemonSeat = p.seat;
     requestKill(t.seat, '涡流夜间攻击', { noSnapshot: true });
   };
 
@@ -2516,24 +2637,16 @@ BOTC.UI = (function () {
 
   /* 钟表匠：恶魔与最近爪牙的座位距离 */
   CUSTOM_WAKE.clockmaker = function (card, step, ctx, role, p) {
-    var s = App.state;
-    var n = s.players.length;
-    var demon = s.players.find(function (x) { var r = E.roleOf(x); return r && r.team === 'demon'; });
-    var minions = s.players.filter(function (x) { var r = E.roleOf(x); return r && r.team === 'minion'; });
-    if (!demon || !minions.length) {
+    var best = R.computeClockmaker(App.state);
+    if (!best) {
       refBox(card, '系统参考', ['场上无恶魔或无爪牙，无法计算。']);
+      setAutoInfo(ctx, '0（当前无恶魔或爪牙，请按说书人裁定给信息）');
     } else {
-      var best = null;
-      minions.forEach(function (m) {
-        var d = Math.abs(m.seat - demon.seat);
-        d = Math.min(d, n - d);
-        if (best == null || d < best.d) best = { d: d, seat: m.seat };
-      });
       refBox(card, '系统参考（仅说书人可见）', [
-        '恶魔：' + fmtPlayer(demon) + '；最近爪牙：' + best.seat + ' 号',
-        '环形座位距离：' + best.d + ' 个座位（相邻为 1）',
+        '恶魔：' + fmtPlayer(best.demon) + '；最近爪牙：' + fmtPlayer(best.minion),
+        '环形座位距离：' + best.distance + ' 个座位（相邻为 1）',
       ]);
-      setAutoInfo(ctx, '恶魔与最近的爪牙相距 ' + best.d + ' 个座位。');
+      setAutoInfo(ctx, '恶魔与最近的爪牙相距 ' + best.distance + ' 个座位。');
     }
     renderTweak(card, ctx, step);
     renderBigBtn(card, function () { return ctx.infoText || role.name; });
@@ -2545,7 +2658,7 @@ BOTC.UI = (function () {
   /* 筑梦师：选人，得知其真实角色 + 另一角色 */
   CUSTOM_WAKE.dreamer = function (card, step, ctx, role, p) {
     var s = App.state;
-    card.appendChild(el('div', 'hint', '点选 1 名存活玩家（不能选自己）：展示其真实角色与另一个角色（二选一）。'));
+    card.appendChild(el('div', 'hint', '点选 1 名存活玩家（不能选自己或旅行者）：展示 1 个善良角色与 1 个邪恶角色，其中一个是真实角色。'));
     customChips(card, step, role);
     if (ctx.seats.length) {
       var t = E.seatOf(s, ctx.seats[0]);
@@ -2553,12 +2666,17 @@ BOTC.UI = (function () {
       refBox(card, '目标真实角色（必含其一）', [fmtPlayer(t) + ' — 「' + (tr ? tr.name : '?') + '」']);
       /* 官方规则：筑梦师得知 1 善 1 恶——假角色必须与目标真实角色阵营对立 */
       var tGood = tr && (tr.team === 'townsfolk' || tr.team === 'outsider');
-      var dreamerPool = BOTC.activeRoles().filter(function (x) {
-        if (tGood) return x.team === 'minion' || x.team === 'demon';
-        return x.team === 'townsfolk' || x.team === 'outsider';
-      });
+      var dreamerPool = R.dreamerPool(s, t);
       card.appendChild(el('div', 'hint', '另一个角色须为' + (tGood ? '【邪恶】（爪牙/恶魔）' : '【善良】（镇民/外来者）') + '角色（与真实角色阵营对立）。'));
       rolePickBtn(card, step, ctx, '选择展示的另一个角色', dreamerPool);
+      var recommend = el('button', 'btn btn-ghost', '一键推荐对立的第二个角色'); recommend.type = 'button';
+      recommend.addEventListener('click', function () {
+        if (!dreamerPool.length) return;
+        ctx.pickedRoleId = dreamerPool[Math.floor(Math.random() * dreamerPool.length)].id;
+        ctx.infoDirty = false;
+        renderNightStep($('#wb-body'), step);
+      });
+      card.appendChild(recommend);
       if (ctx.pickedRoleId) {
         setAutoInfo(ctx, t.seat + ' 号 是「' + (tr ? tr.name : '?') + '」或「' + BOTC.roleById(ctx.pickedRoleId).name + '」。');
       }
@@ -2606,12 +2724,14 @@ BOTC.UI = (function () {
           { label: '🐍 确认交换', cls: 'btn confirm-danger', onPick: function () {
             E.snapshot(s);
             var demonId = t.trueRoleId;
-            t.trueRoleId = 'snakecharmer';
-            E.setPoison(s, t.seat, 'snake'); // 永久中毒：不随黄昏/其他来源清理而解除
+            R.changeRole(s, t.seat, 'snakecharmer', { reason: '舞蛇人交换' });
+            E.setPoison(s, t.seat, 'snake:' + t.seat); // 永久中毒，直到再次变身
             addMark(t, 'snaked', '🐍 原为恶魔·现中毒舞蛇人');
-            p.trueRoleId = demonId;
+            R.changeRole(s, p.seat, demonId, { reason: '舞蛇人交换' });
             addMark(p, 'snaked', '🐍 原为舞蛇人·现恶魔');
-            E.log(s, '交换完成：' + p.seat + ' 号成为「' + tr.name + '」（邪恶）；' + t.seat + ' 号成为中毒的舞蛇人。', 'status');
+            R.suppressRole(s, t.seat, 'snakecharmer');
+            R.suppressRole(s, p.seat, demonId);
+            E.log(s, '交换完成：' + p.seat + ' 号成为「' + tr.name + '」（邪恶）；' + t.seat + ' 号成为中毒的舞蛇人。双方今晚均不因新角色再次行动。', 'status');
             save(); renderAll();
           } },
           { label: '暂不交换（醉酒/中毒/裁定）', cls: 'btn btn-ghost', onPick: function () {
@@ -2622,22 +2742,18 @@ BOTC.UI = (function () {
     });
   };
 
-  /* 数学家：今晚因醉酒/中毒获得错误信息的人数 */
+  /* 数学家：汇总醉毒、保护、能力失效与涡流造成的异常，可由说书人定稿。 */
   CUSTOM_WAKE.mathematician = function (card, step, ctx, role, p) {
-    var s = App.state;
-    var affected = s.players.filter(function (x) {
-      var acted = (s.nightWoken || []).indexOf(x.seat) >= 0;
-      return acted && (x.statuses.drunk || x.statuses.poisoned);
-    });
-    refBox(card, '系统参考：今晚已行动且处于醉酒/中毒的玩家', affected.length
-      ? affected.map(function (x) { return fmtPlayer(x) + '（' + (E.roleOf(x) || {}).name + '）'; })
-      : ['（无）']);
-    segRow(card, step, '定稿：今晚有多少名玩家因醉酒/中毒获得了错误信息',
-      [[0, '0'], [1, '1'], [2, '2'], [3, '3+']],
-      function () { return ctx.mathCount != null ? ctx.mathCount : Math.min(affected.length, 3); },
+    var ref = R.mathReference(App.state);
+    refBox(card, '系统参考：上个黎明以来能力异常的玩家', ref.events.length
+      ? ref.events.map(function (e) { return fmtPlayer(E.seatOf(App.state, e.seat)) + '：' + e.reason; })
+      : ['（无自动记录；线下特殊裁定可手动改数）']);
+    segRow(card, step, '定稿：能力未正常生效的玩家数量',
+      [[0, '0'], [1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, '5+']],
+      function () { return ctx.mathCount != null ? ctx.mathCount : Math.min(ref.count, 5); },
       function (v) { ctx.mathCount = v; });
-    var cnt = ctx.mathCount != null ? ctx.mathCount : affected.length;
-    setAutoInfo(ctx, '今晚有 ' + cnt + ' 名玩家因醉酒或中毒获得了错误信息。');
+    var cnt = ctx.mathCount != null ? ctx.mathCount : ref.count;
+    setAutoInfo(ctx, '今晚有 ' + cnt + ' 名玩家的能力因其他角色能力而未正常生效。');
     renderTweak(card, ctx, step);
     renderBigBtn(card, function () { return ctx.infoText || role.name; });
   };
@@ -2654,6 +2770,10 @@ BOTC.UI = (function () {
       '白天未记录恶魔投票情况——请先线下确认，或在明天白天用【白天专项记录】补录',
     ]);
     if (v != null) setAutoInfo(ctx, v === 'yes' ? '是：恶魔今天投过票。' : '否：恶魔今天没有投票。');
+    segRow(card, step, '夜间补录：恶魔今天是否投过票', [['yes', '是'], ['no', '否']],
+      function () { return v; }, function (value) {
+        ensureDayRecords(App.state).demonVoted = value; ctx.infoDirty = false;
+      });
     renderTweak(card, ctx, step);
     renderBigBtn(card, function () { return ctx.infoText || role.name; });
   };
@@ -2668,6 +2788,10 @@ BOTC.UI = (function () {
       '白天未记录爪牙提名情况——请先线下确认，或在明天白天用【白天专项记录】补录',
     ]);
     if (v != null) setAutoInfo(ctx, v === 'yes' ? '是：爪牙今天发起过提名。' : '否：爪牙今天没有发起提名。');
+    segRow(card, step, '夜间补录：爪牙今天是否发起过提名', [['yes', '是'], ['no', '否']],
+      function () { return v; }, function (value) {
+        ensureDayRecords(App.state).minionNominated = value; ctx.infoDirty = false;
+      });
     renderTweak(card, ctx, step);
     renderBigBtn(card, function () { return ctx.infoText || role.name; });
   };
@@ -2678,7 +2802,7 @@ BOTC.UI = (function () {
   /* 神谕者：已死亡邪恶玩家数 */
   CUSTOM_WAKE.oracle = function (card, step, ctx, role, p) {
     var s = App.state;
-    var deadEvil = s.players.filter(function (x) { return E.isDeadForRule(x) && E.isEvil(x); });
+    var deadEvil = R.deadEvil(s, p.seat);
     refBox(card, '系统参考：已死亡的邪恶玩家', deadEvil.length
       ? deadEvil.map(function (x) { return fmtPlayer(x) + '（' + (E.roleOf(x) || {}).name + '）'; })
       : ['（无）']);
@@ -2693,11 +2817,11 @@ BOTC.UI = (function () {
   /* 女裁缝：每局一次，比对 2 人阵营异同 */
   CUSTOM_WAKE.seamstress = function (card, step, ctx, role, p) {
     var s = App.state;
-    if (p.abilityUsed) {
-      card.appendChild(el('div', 'grey-note', '女裁缝的能力每局限一次：本局已使用，确认后跳过。'));
+    if (p.seamstressUsed) {
+      card.appendChild(el('div', 'grey-note', '女裁缝的能力每局限一次：本局已使用。'));
       return;
     }
-    card.appendChild(el('div', 'hint', '点选除自己外的 2 名玩家：得知两人是否属于同一阵营（每局一次）。'));
+    card.appendChild(el('div', 'hint', '点选除自己外的 2 名玩家：得知两人是否属于同一阵营（每局一次）。不选可保留到以后夜晚。'));
     customChips(card, step, role);
     if (ctx.seats.length === 2) {
       var a = E.seatOf(s, ctx.seats[0]), b = E.seatOf(s, ctx.seats[1]);
@@ -2712,12 +2836,14 @@ BOTC.UI = (function () {
     renderBigBtn(card, function () { return ctx.infoText || role.name; });
   };
   CUSTOM_VALIDATE.seamstress = function (s, step, ctx, role, p) {
-    if (!p.abilityUsed && ctx.seats.length < 2) return '请点选 2 名玩家（或撤回跳过）';
+    if (!p.seamstressUsed && ctx.seats.length !== 2) return '尚未选择 2 名玩家；可返回选择，或无视风险继续并保留本次能力';
     return null;
   };
   CUSTOM_CONFIRM.seamstress = function (s, step, ctx, role, p) {
-    if (p.abilityUsed) return;
-    p.abilityUsed = true;
+    if (p.seamstressUsed) return;
+    if (ctx.seats.length !== 2) { E.log(s, '女裁缝（' + p.seat + '号）今晚未使用能力。', 'night'); return; }
+    p.seamstressUsed = true;
+    if (p.trueRoleId === 'seamstress') p.abilityUsed = true;
     addMark(p, 'seamused', '🧵 缝纫能力已用');
     infoLog(s, role, p, '比对 ' + ctx.seats.join('、') + ' 号：' + (ctx.infoText || ''));
   };
@@ -2731,16 +2857,14 @@ BOTC.UI = (function () {
         '哲学家已获得「' + (g ? g.name : '?') + '」的能力：此后按该角色参与夜序（本步确认后跳过）。'));
       return;
     }
-    card.appendChild(el('div', 'hint', '选择一个镇民角色获得其能力（每局一次）；若所选角色在场，该角色玩家将陷入醉酒。不选直接确认则保留。'));
-    var inPlay = {};
-    s.players.forEach(function (x) { inPlay[x.trueRoleId] = 1; });
-    var pool = BOTC.activeRoles().filter(function (r) { return r.team === 'townsfolk'; });
+    card.appendChild(el('div', 'hint', '选择一个善良角色获得其能力（每局一次）；若所选角色在场，该角色玩家将陷入醉酒。不选直接确认则保留。'));
+    var pool = BOTC.activeRoles().filter(function (r) { return r.team === 'townsfolk' || r.team === 'outsider'; });
     rolePickBtn(card, step, ctx, '选择要获得的角色能力', pool);
     if (ctx.pickedRoleId) {
       var rr = BOTC.roleById(ctx.pickedRoleId);
-      var holder = s.players.find(function (x) { return x.seat !== p.seat && x.trueRoleId === ctx.pickedRoleId; });
+      var holders = s.players.filter(function (x) { return x.seat !== p.seat && x.trueRoleId === ctx.pickedRoleId; });
       refBox(card, '将获得的能力（此后真实生效）', ['「' + rr.name + '」：' + rr.ability]
-        .concat(holder ? ['⚠ 该角色在场：' + fmtPlayer(holder) + ' 将陷入醉酒（官方规则）。'] : []));
+        .concat(holders.length ? ['⚠ 该角色在场：' + holders.map(fmtPlayer).join('、') + ' 将陷入醉酒（官方规则）。'] : []));
     }
   };
   CUSTOM_CONFIRM.philosopher = function (s, step, ctx, role, p) {
@@ -2752,33 +2876,26 @@ BOTC.UI = (function () {
     addMark(p, 'phil', '📖 获得能力：' + rr.name);
     E.log(s, '哲学家（' + p.seat + '号）获得了「' + rr.name + '」的能力（此后按该角色参与夜序，能力真实生效）。', 'night');
     /* 官方规则：若所选角色在场，该角色玩家陷入醉酒 */
-    var holder = s.players.find(function (x) { return x.seat !== p.seat && x.trueRoleId === ctx.pickedRoleId; });
-    if (holder) {
+    var holders = s.players.filter(function (x) { return x.seat !== p.seat && x.trueRoleId === ctx.pickedRoleId; });
+    holders.forEach(function (holder) {
       holder.statuses.drunk = true;
       addMark(holder, 'phil-drunk', '📖 哲学家之缘醉酒（永久）');
       E.log(s, '哲学家获得的「' + rr.name + '」在场：' + fmtPlayer(holder) + ' 陷入醉酒。', 'status');
-    }
+    });
+    R.reconcile(s);
   };
 
   /* 杂耍艺人：核对第 1 天猜测 */
   CUSTOM_WAKE.juggler = function (card, step, ctx, role, p) {
-    var s = App.state;
-    var guesses = s.jugglerGuesses || [];
-    if (!guesses.length) {
-      card.appendChild(el('div', 'grey-note', '第 1 天没有记录杂耍艺人的猜测（可在白天工作台补录后于明晚结算）。确认后跳过。'));
-      return;
-    }
-    var hits = 0;
-    var lines = guesses.map(function (g) {
-      var t = E.seatOf(s, g.seat);
-      var ok = t && t.trueRoleId === g.roleId;
-      if (ok) hits++;
-      return (ok ? '✔ ' : '✘ ') + g.seat + ' 号 是「' + ((BOTC.roleById(g.roleId) || {}).name || g.roleId) +
-        '」（真实：' + ((E.roleOf(t) || {}).name || '?') + '）';
+    var result = R.jugglerResult(App.state);
+    var lines = result.lines.map(function (x) {
+      return (x.ok ? '✔ ' : '✘ ') + x.guess.seat + ' 号 是「' +
+        ((BOTC.roleById(x.guess.roleId) || {}).name || x.guess.roleId) +
+        '」（真实：' + (x.actual ? x.actual.name : '?') + '）';
     });
-    lines.push('命中：' + hits + ' / ' + guesses.length);
-    refBox(card, '猜测核对（仅说书人可见）', lines);
-    setAutoInfo(ctx, '你的猜测命中了 ' + hits + ' 条。');
+    lines.push('命中：' + result.hits + ' / ' + result.total);
+    refBox(card, '第 1 天猜测核对（仅说书人可见）', lines);
+    setAutoInfo(ctx, '你的猜测命中了 ' + result.hits + ' 条。');
     renderTweak(card, ctx, step);
     renderBigBtn(card, function () { return ctx.infoText || role.name; });
   };
@@ -2790,8 +2907,21 @@ BOTC.UI = (function () {
   /* 贤者（死后唤醒）：选 2 人，恶魔在其中 */
   CUSTOM_WAKE.sage = function (card, step, ctx, role, p) {
     var s = App.state;
-    card.appendChild(el('div', 'hint', '贤者被恶魔杀死：点选 2 名玩家组成信息——恶魔就在其中（系统提供真实参考，真假由状态裁定）。'));
+    card.appendChild(el('div', 'hint', '贤者被恶魔杀死：点选 2 名玩家组成信息——其中一人必须是杀死贤者的恶魔。'));
     customChips(card, step, role);
+    var recommended = R.sageRecommendation(s, p);
+    if (p.killedByDemonSeat != null) {
+      refBox(card, '致死来源（仅说书人可见）', ['杀死贤者的恶魔是 ' + p.killedByDemonSeat + ' 号；健康信息必须包含该玩家。']);
+    }
+    if (recommended.length === 2) {
+      var rec = el('button', 'btn btn-ghost', '一键推荐：杀死贤者的恶魔 + 1 名陪绑'); rec.type = 'button';
+      rec.addEventListener('click', function () {
+        ctx.seats.splice(0, ctx.seats.length, recommended[0], recommended[1]);
+        ctx.infoDirty = false;
+        renderNightStep($('#wb-body'), step); renderBoard();
+      });
+      card.appendChild(rec);
+    }
     if (ctx.seats.length === 2) {
       var lines = ctx.seats.map(function (st) {
         var x = E.seatOf(s, st);
@@ -2803,8 +2933,12 @@ BOTC.UI = (function () {
     renderTweak(card, ctx, step);
     renderBigBtn(card, function () { return ctx.infoText || role.name; });
   };
-  CUSTOM_VALIDATE.sage = function (s, step, ctx) {
-    return ctx.seats.length < 2 ? '请点选 2 名玩家组成信息' : null;
+  CUSTOM_VALIDATE.sage = function (s, step, ctx, role, p) {
+    if (ctx.seats.length !== 2) return '请点选 2 名玩家组成信息';
+    if (p.killedByDemonSeat != null && ctx.seats.indexOf(p.killedByDemonSeat) < 0) {
+      return '当前组合不含杀死贤者的恶魔（' + p.killedByDemonSeat + ' 号）；可返回修改或无视风险继续';
+    }
+    return null;
   };
   CUSTOM_CONFIRM.sage = function (s, step, ctx, role, p) {
     infoLog(s, role, p, '得知：' + (ctx.infoText || ''));
@@ -2813,7 +2947,7 @@ BOTC.UI = (function () {
   /* 镜像双子：绑定善良双子 */
   CUSTOM_WAKE.eviltwin = function (card, step, ctx, role, p) {
     var s = App.state;
-    card.appendChild(el('div', 'hint', '点选善良双子：两人互相知晓身份。善良双子被处决则邪恶获胜；善良双子存活时邪恶双子不会死亡。'));
+    card.appendChild(el('div', 'hint', '点选善良双子：两人互相知晓身份。善良双子被处决则邪恶获胜；两名双子都存活且能力正常时，善良无法获胜。'));
     customChips(card, step, role);
     if (ctx.seats.length) {
       var t = E.seatOf(s, ctx.seats[0]);
@@ -2822,73 +2956,130 @@ BOTC.UI = (function () {
       ]);
     }
   };
+  CUSTOM_VALIDATE.eviltwin = function (s, step, ctx) {
+    if (!ctx.seats.length) return '尚未绑定善良双子；可继续但需稍后手动补录';
+    var t = E.seatOf(s, ctx.seats[0]);
+    if (E.isEvil(t)) return '目标是邪恶玩家，不符合善良双子的要求；可重选或无视风险继续';
+    return null;
+  };
   CUSTOM_CONFIRM.eviltwin = function (s, step, ctx, role, p) {
     if (!ctx.seats.length) { E.log(s, '镜像双子（' + p.seat + '号）未绑定善良双子。', 'night'); return; }
     var t = E.seatOf(s, ctx.seats[0]);
-    addMark(p, 'eviltwin', '对立双子（与 ' + t.seat + ' 号）');
-    addMark(t, 'eviltwin', '对立双子（与 ' + p.seat + ' 号）');
-    E.log(s, '镜像双子绑定：' + p.seat + ' 号（邪恶）与 ' + t.seat + ' 号（善良）互相知晓身份。', 'night');
+    R.bindEvilTwin(s, p.seat, t.seat);
+    E.log(s, '镜像双子绑定：' + p.seat + ' 号（邪恶）与 ' + t.seat + ' 号互相知晓身份。', 'night');
   };
 
   /* 女巫：诅咒 1 人（提名即死，线下执行，名单见白天工作台） */
   CUSTOM_WAKE.witch = function (card, step, ctx, role, p) {
-    card.appendChild(el('div', 'hint', '点选 1 名存活玩家施加诅咒：其明天若发起提名则可能死亡（线下裁定，被诅咒名单见白天工作台）。'));
+    if (E.aliveCountNonTraveler(App.state) <= 3) {
+      card.appendChild(el('div', 'alert-banner', '<span class="alert-title">🧙 女巫能力已失去</span>仅剩三名或更少存活玩家，女巫今晚不再施加诅咒。'));
+      return;
+    }
+    card.appendChild(el('div', 'hint', '点选 1 名存活玩家施加诅咒：其明天首次发起提名时触发强提醒。'));
     customChips(card, step, role);
   };
   CUSTOM_CONFIRM.witch = function (s, step, ctx, role, p) {
+    if (E.aliveCountNonTraveler(s) <= 3) {
+      s.players.forEach(function (x) { removeMark(x, 'witch'); });
+      E.log(s, '仅剩三名或更少存活玩家：女巫失去能力，今晚未施加诅咒。', 'status');
+      return;
+    }
     if (!ctx.seats.length) { E.log(s, '女巫（' + p.seat + '号）今晚未施加诅咒。', 'night'); return; }
     var t = E.seatOf(s, ctx.seats[0]);
     s.players.forEach(function (x) { removeMark(x, 'witch'); });
-    addMark(t, 'witch', '🧙 被诅咒');
-    E.log(s, '女巫（' + p.seat + '号）诅咒了 ' + fmtPlayer(t) + '：其明天若发起提名则可能死亡。', 'night');
+    R.addMark(t, 'witch', '🧙 被诅咒', { sourceSeat: p.seat, night: s.nightCount });
+    E.log(s, '女巫（' + p.seat + '号）诅咒了 ' + fmtPlayer(t) + '：其明天首次提名将触发判定。', 'night');
   };
 
   /* 洗脑师：令 1 人对某角色疯狂 */
   CUSTOM_WAKE.cerenovus = function (card, step, ctx, role, p) {
-    card.appendChild(el('div', 'hint', '点选 1 名存活玩家并选择一个角色：该玩家必须"疯狂"地伪装成该角色，否则可能被处决（名单见白天工作台）。'));
+    card.appendChild(el('div', 'hint', '点选 1 名存活玩家并选择一个善良角色：今晚唤醒目标告知，明天白天与夜晚需疯狂证明，否则可能被处决。'));
     customChips(card, step, role);
-    rolePickBtn(card, step, ctx, '令其疯狂伪装的角色');
+    var goodPool = BOTC.activeRoles().filter(function (r) { return r.team === 'townsfolk' || r.team === 'outsider'; });
+    rolePickBtn(card, step, ctx, '令其疯狂伪装的善良角色', goodPool);
+    if (ctx.seats.length && p.abilityMemory && p.abilityMemory.lastTarget === ctx.seats[0]) {
+      card.appendChild(el('div', 'alert-banner', '<span class="alert-title">连续选中同一玩家</span>目标与上一夜相同（' + ctx.seats[0] + ' 号）。允许继续，确认时仍可改选或无视风险。'));
+    }
   };
-  CUSTOM_VALIDATE.cerenovus = function (s, step, ctx) {
+  CUSTOM_VALIDATE.cerenovus = function (s, step, ctx, role, p) {
     if (!ctx.seats.length) return '请点选 1 名玩家';
     if (!ctx.pickedRoleId) return '请选择令其疯狂伪装的角色';
+    if (p.abilityMemory && p.abilityMemory.lastTarget === ctx.seats[0]) return '连续两夜选中同一玩家（' + ctx.seats[0] + ' 号），请确认';
     return null;
   };
   CUSTOM_CONFIRM.cerenovus = function (s, step, ctx, role, p) {
+    if (!ctx.seats.length || !ctx.pickedRoleId) { E.log(s, '洗脑师（' + p.seat + '号）今晚未完整选择目标，未挂载疯狂。', 'night'); return; }
     var t = E.seatOf(s, ctx.seats[0]);
     var rn = BOTC.roleById(ctx.pickedRoleId).name;
     s.players.forEach(function (x) { removeMark(x, 'madness'); });
-    addMark(t, 'madness', '疯狂：' + rn);
-    E.log(s, '洗脑师（' + p.seat + '号）令 ' + fmtPlayer(t) + ' 对「' + rn + '」疯狂。', 'night');
+    R.addMark(t, 'madness', '疯狂：' + rn, {
+      sourceSeat: p.seat, roleId: ctx.pickedRoleId, night: s.nightCount,
+      day: s.dayCount + 1, compliance: 'pending',
+    });
+    p.abilityMemory = p.abilityMemory || {};
+    p.abilityMemory.lastTarget = t.seat;
+    E.log(s, '洗脑师（' + p.seat + '号）令 ' + fmtPlayer(t) + ' 对「' + rn + '」疯狂；今晚告知目标，明日检查。', 'night');
   };
 
-  /* 麻脸巫婆：将 1 名玩家变成指定爪牙角色 */
+  /* 麻脸巫婆：任意角色变身；同角色/已在场/新恶魔均强提醒但允许继续。 */
   CUSTOM_WAKE.pithag = function (card, step, ctx, role, p) {
     var s = App.state;
-    card.appendChild(el('div', 'hint', '点选 1 名存活玩家，并选择一个爪牙角色：该玩家立即变成该爪牙（阵营转邪恶，夜序自动重算）。'));
+    card.appendChild(el('div', 'hint', '点选 1 名存活玩家和任意非旅行者角色。通常只能选择不在场角色；变身后立即更新阵营、能力与当晚后续夜序。'));
     customChips(card, step, role);
-    var pool = BOTC.activeRoles().filter(function (r) { return r.team === 'minion'; });
-    rolePickBtn(card, step, ctx, '选择要变成的爪牙角色', pool);
+    var pool = BOTC.activeRoles().filter(function (r) { return r.team !== 'traveler' && r.team !== 'fabled'; });
+    rolePickBtn(card, step, ctx, '选择要变成的角色', pool);
     if (ctx.seats.length && ctx.pickedRoleId) {
       var t = E.seatOf(s, ctx.seats[0]);
+      var nr = BOTC.roleById(ctx.pickedRoleId);
       refBox(card, '变更预览（确认后生效）', [
-        fmtPlayer(t) + '：「' + (E.roleOf(t) || {}).name + '」→「' + BOTC.roleById(ctx.pickedRoleId).name + '」',
+        fmtPlayer(t) + '：「' + (E.roleOf(t) || {}).name + '」→「' + nr.name + '」（' + BOTC.TEAM_NAMES[nr.team] + '）',
       ]);
+      if (nr.team === 'demon') {
+        card.appendChild(el('div', 'alert-banner', '<span class="alert-title">😈 即将创造新恶魔</span>邪恶阵营的恶魔将发生变化；按官方规则，当晚死亡由说书人决定，系统不会自动执行新恶魔的普通夜刀。'));
+      }
     }
   };
   CUSTOM_VALIDATE.pithag = function (s, step, ctx) {
     if (!ctx.seats.length) return '请点选 1 名玩家';
-    if (!ctx.pickedRoleId) return '请选择要变成的爪牙角色';
+    if (!ctx.pickedRoleId) return '请选择要变成的角色';
+    var t = E.seatOf(s, ctx.seats[0]);
+    if (t.trueRoleId === ctx.pickedRoleId) return '目标已是该角色，按规则可能无变化/不唤醒；可返回修改或无视风险继续';
+    var holders = s.players.filter(function (x) { return x.seat !== t.seat && x.trueRoleId === ctx.pickedRoleId; });
+    if (holders.length) return '角色「' + BOTC.roleById(ctx.pickedRoleId).name + '」已在场（' + holders.map(function (x) { return x.seat; }).join('、') + ' 号），通常不能选择；可无视风险继续';
     return null;
   };
   CUSTOM_CONFIRM.pithag = function (s, step, ctx, role, p) {
+    if (!ctx.seats.length || !ctx.pickedRoleId) { E.log(s, '麻脸巫婆（' + p.seat + '号）今晚未完整选择，未执行变身。', 'night'); return; }
     var t = E.seatOf(s, ctx.seats[0]);
     var old = E.roleOf(t);
     var nr = BOTC.roleById(ctx.pickedRoleId);
-    t.trueRoleId = ctx.pickedRoleId;
-    addMark(t, 'pithag', '🎭 麻脸巫婆所变（原 ' + (old ? old.name : '?') + '）');
-    E.log(s, '麻脸巫婆（' + p.seat + '号）将 ' + fmtPlayer(t) + ' 由「' + (old ? old.name : '?') +
-      '」变为「' + nr.name + '」（阵营转邪恶，夜序已重算）。', 'status');
+    var apply = function () {
+      var changed = R.changeRole(s, t.seat, nr.id, { reason: '麻脸巫婆变身' });
+      if (!changed.changed) {
+        E.log(s, '麻脸巫婆选择了 ' + fmtPlayer(t) + ' 原有的「' + nr.name + '」：角色无变化。', 'status');
+      } else {
+        addMark(t, 'pithag', '🎭 麻脸巫婆所变（原 ' + (old ? old.name : '?') + '）');
+        if (nr.team === 'demon') R.suppressRole(s, t.seat, nr.id);
+        E.log(s, '麻脸巫婆（' + p.seat + '号）将 ' + fmtPlayer(t) + ' 由「' + (old ? old.name : '?') +
+          '」变为「' + nr.name + '」（' + BOTC.TEAM_NAMES[nr.team] + '），当晚后续夜序已重算。', 'status');
+      }
+      save(); renderAll();
+    };
+    if (nr.team === 'demon' && old && old.id !== nr.id) {
+      enqueueRuleModal(function () {
+        openRuleConfirm({
+          icon: '😈', title: '麻脸巫婆创造新恶魔',
+          sub: fmtPlayer(t) + ' 将成为「' + nr.name + '」。请立即核对恶魔与爪牙信息。',
+          lines: ['官方规则：如果因此创造了一个恶魔，当晚的死亡由说书人决定。确认后请用席位面板逐个记录今晚死亡。', '新恶魔的普通夜间攻击今晚自动跳过；其他尚未经过的后续夜序会动态加入。'],
+          options: [
+            { label: '返回修改', cls: 'btn btn-ghost' },
+            { label: '无视风险继续：确认变身，由我说书人决定死亡', cls: 'btn confirm-danger', onPick: apply },
+          ],
+        });
+      });
+      return;
+    }
+    apply();
   };
 
   /* —— 底部：确认推进 + 撤回 —— */
@@ -2979,7 +3170,7 @@ BOTC.UI = (function () {
     if (step.kind === 'role') {
       var role0 = BOTC.roleById(step.roleId);
       var p0 = E.seatOf(s, step.seat);
-      var deadSkip0 = E.isDeadForRule(p0) && !step.deadWake;
+      var deadSkip0 = E.isDeadForRule(p0) && !step.deadWake && !R.vigorPuppetActs(s, p0);
       /* 今晚实际被唤醒名单（含信念身份与死后唤醒；灰色跳过不计）——侍女/数学家统计口径 */
       if (!deadSkip0) {
         s.nightWoken = s.nightWoken || [];
@@ -2997,6 +3188,7 @@ BOTC.UI = (function () {
             options: [
               { label: '⛔ 能力失效：仅记录唤醒，不产生效果', cls: 'btn btn-amber', onPick: function () {
                 E.log(s, role0.name + '（' + p0.seat + '号）处于醉酒/中毒状态：本次能力失效，未产生实际效果。', 'status');
+                R.noteMath(s, p0.seat, role0.name + '因醉酒/中毒而未正常生效');
                 E.completeStep(s, step.key);
                 save();
                 App.nightCtx = null; App.pick = null; App.pickSuspended = false;
@@ -3022,13 +3214,16 @@ BOTC.UI = (function () {
     if (step.kind === 'role') {
       var role = BOTC.roleById(step.roleId);
       var p = E.seatOf(s, step.seat);
-      var deadSkip = E.isDeadForRule(p) && !step.deadWake;
+      var deadSkip = E.isDeadForRule(p) && !step.deadWake && !R.vigorPuppetActs(s, p);
 
       if (!deadSkip && !step.isDrunkBelief) {
+        var vortoxInfo = role.team === 'townsfolk' && (INFO_FLOW_ROLES[role.id] ||
+          role.wake === 'info' || role.wake === 'select2' || role.wake === 'select-info');
+        if (vortoxInfo && R.vortoxActive(s)) R.noteMath(s, p.seat, role.name + '的信息受涡流影响而为假');
         if (CUSTOM_CONFIRM[role.id]) {
           CUSTOM_CONFIRM[role.id](s, step, ctx, role, p);
         } else switch (role.id) {
-          case 'poisoner': E.applyPoison(s, ctx.seats[0]); break;
+          case 'poisoner': E.applyPoison(s, ctx.seats[0], p.seat); break;
           case 'monk': E.applyProtect(s, ctx.seats[0]); break;
           case 'butler': E.applyButlerMaster(s, p.seat, ctx.seats[0]); break;
           case 'bureaucrat': E.applyVoteMark(s, 'bureaucrat', ctx.seats[0]); break;
@@ -3474,17 +3669,12 @@ BOTC.UI = (function () {
               openRuleConfirm({
                 icon: '💈', title: '理发师能力触发（2/2）',
                 sub: '已选第一名：' + seatA + '号。请选择【第二名玩家】，两名玩家将互换真实角色。',
-                players: barberPool().filter(function (x) { return x !== seatA; }),
+                players: barberSecondPool(s, seat, seatA),
                 onPlayer: function (seatB) {
                   var pa = E.seatOf(s, seatA), pb = E.seatOf(s, seatB);
                   if (!pa || !pb) return;
                   E.snapshot(s);
-                  var ta = pa.trueRoleId, da = pa.displayRoleId;
-                  pa.trueRoleId = pb.trueRoleId; pa.displayRoleId = pb.displayRoleId;
-                  pb.trueRoleId = ta; pb.displayRoleId = da;
-                  var ra = E.roleOf(pa) || {}, rb = E.roleOf(pb) || {};
-                  E.log(s, '理发师（' + seat + '号）死亡：恶魔交换了 ' + seatA + '号 与 ' + seatB + '号 的角色——' +
-                    seatA + '号现为「' + (ra.name || '?') + '」，' + seatB + '号现为「' + (rb.name || '?') + '」。', 'status');
+                  swapBarberRoles(s, pa, pb, seat);
                   save(); renderAll();
                 },
                 options: [{ label: '返回重选第一名', cls: 'btn btn-ghost', onPick: function () { killCascadesBarberRetry(s, seat); } }],
@@ -3530,14 +3720,14 @@ BOTC.UI = (function () {
       }
     }
 
-    /* 呆瓜：死亡时必须选择 1 名存活玩家，若其为邪恶则邪恶获胜 */
+    /* 呆瓜：选中邪恶玩家时，呆瓜自己所属阵营落败（善良/邪恶呆瓜分别计算）。 */
     if (deadP.trueRoleId === 'klutz') {
       var klutzPool = s.players.filter(function (x) { return !E.isDeadForRule(x); });
       if (klutzPool.length) {
         enqueueRuleModal(function () {
           openRuleConfirm({
             icon: '🤕', title: '呆瓜能力触发（关键胜负判定）',
-            sub: '呆瓜（' + seat + '号）死亡：其必须立即选择 1 名存活玩家——若该玩家属于邪恶阵营，邪恶阵营立即获胜！',
+            sub: '呆瓜（' + seat + '号，' + (E.isEvil(deadP) ? '邪恶' : '善良') + '阵营）死亡：选择 1 名存活玩家；若其为邪恶，呆瓜所属阵营立即落败。',
             players: klutzPool.map(function (x) { return x.seat; }),
             onPlayer: function (targetSeat) {
               var t = E.seatOf(s, targetSeat);
@@ -3545,18 +3735,43 @@ BOTC.UI = (function () {
               E.snapshot(s);
               addMark(deadP, 'klutzpick', '🤕 呆瓜选择了 ' + targetSeat + '号');
               if (E.isEvil(t)) {
-                E.log(s, '呆瓜（' + seat + '号）死亡后选择了 ' + targetSeat + '号：其为邪恶阵营，邪恶获胜！', 'status');
-                App.winPrompt = { winner: 'evil', reason: '呆瓜（' + seat + '号）死亡后选择了邪恶玩家（' + targetSeat + '号）' };
+                var loser = E.isEvil(deadP) ? '邪恶' : '善良';
+                var winner = E.isEvil(deadP) ? 'good' : 'evil';
+                E.log(s, '呆瓜（' + seat + '号）死亡后选择了邪恶玩家（' + targetSeat + '号）：' + loser + '阵营落败！', 'status');
+                App.winPrompt = { winner: winner, reason: '呆瓜（' + seat + '号）死亡后选择了邪恶玩家，' + loser + '阵营落败' };
               } else {
                 E.log(s, '呆瓜（' + seat + '号）死亡后选择了 ' + targetSeat + '号：其为善良阵营，游戏继续。', 'status');
               }
               save(); renderAll();
             },
+            options: [{ label: '无视风险继续（稍后手动记录呆瓜选择）', cls: 'btn btn-ghost', onPick: function () {
+              E.log(s, '呆瓜（' + seat + '号）的死亡选择暂未记录，说书人裁定流程继续。', 'status'); save();
+            } }],
           });
         });
       }
     }
   }
+  function barberSecondPool(s, barberSeat, firstSeat) {
+    var first = E.seatOf(s, firstSeat);
+    var firstRole = first && E.roleOf(first);
+    return s.players.filter(function (x) {
+      if (x.seat === barberSeat || x.seat === firstSeat) return false;
+      var r = E.roleOf(x);
+      return !(firstRole && firstRole.team === 'demon' && r && r.team === 'demon');
+    }).map(function (x) { return x.seat; });
+  }
+  function swapBarberRoles(s, pa, pb, barberSeat) {
+    var roleA = pa.trueRoleId, roleB = pb.trueRoleId;
+    R.changeRole(s, pa.seat, roleB, { reason: '理发师交换' });
+    R.changeRole(s, pb.seat, roleA, { reason: '理发师交换' });
+    addMark(pa, 'barberswap', '💈 理发师交换（原 ' + ((BOTC.roleById(roleA) || {}).name || '?') + '）');
+    addMark(pb, 'barberswap', '💈 理发师交换（原 ' + ((BOTC.roleById(roleB) || {}).name || '?') + '）');
+    var ra = E.roleOf(pa) || {}, rb = E.roleOf(pb) || {};
+    E.log(s, '理发师（' + barberSeat + '号）死亡：交换 ' + pa.seat + '号 与 ' + pb.seat + '号——' +
+      pa.seat + '号现为「' + (ra.name || '?') + '」，' + pb.seat + '号现为「' + (rb.name || '?') + '」，夜序与持续状态已重算。', 'status');
+  }
+
   /* 理发师重选入口（第二步反悔时重新打开第一步） */
   function killCascadesBarberRetry(s, seat) {
     enqueueRuleModal(function () {
@@ -3570,17 +3785,12 @@ BOTC.UI = (function () {
             openRuleConfirm({
               icon: '💈', title: '理发师能力触发（2/2）',
               sub: '已选第一名：' + seatA + '号。请选择【第二名玩家】，两名玩家将互换真实角色。',
-              players: pool.filter(function (x) { return x !== seatA; }),
+              players: barberSecondPool(s, seat, seatA),
               onPlayer: function (seatB) {
                 var pa = E.seatOf(s, seatA), pb = E.seatOf(s, seatB);
                 if (!pa || !pb) return;
                 E.snapshot(s);
-                var ta = pa.trueRoleId, da = pa.displayRoleId;
-                pa.trueRoleId = pb.trueRoleId; pa.displayRoleId = pb.displayRoleId;
-                pb.trueRoleId = ta; pb.displayRoleId = da;
-                var ra = E.roleOf(pa) || {}, rb = E.roleOf(pb) || {};
-                E.log(s, '理发师（' + seat + '号）死亡：恶魔交换了 ' + seatA + '号 与 ' + seatB + '号 的角色——' +
-                  seatA + '号现为「' + (ra.name || '?') + '」，' + seatB + '号现为「' + (rb.name || '?') + '」。', 'status');
+                swapBarberRoles(s, pa, pb, seat);
                 save(); renderAll();
               },
               options: [{ label: '跳过不换', cls: 'btn btn-ghost' }],
@@ -3601,9 +3811,9 @@ BOTC.UI = (function () {
     /* 处决行为记录（含被保护而"未死亡"的处决）：主谋最后一日与镜像双子规则均按"被处决"判定，不要求死亡 */
     var dr0 = ensureDayRecords(s);
     dr0.execAttempt = { seat: seat, evil: E.isEvil(p) };
-    /* 镜像双子：善良双子被处决 → 邪恶阵营获胜（官方：被处决即触发） */
-    if (p.trueRoleId !== 'eviltwin' && !E.isEvil(p) &&
-        (p.extraMarks || []).some(function (m) { return (m.label || '').indexOf('对立双子') >= 0; })) {
+    /* 镜像双子：当前能力正常的邪恶双子仍与目标绑定时，善良双子被处决即邪恶获胜。 */
+    var twinPair = R.evilTwinPair(s);
+    if (twinPair && twinPair.good.seat === seat && !E.isEvil(twinPair.good) && twinPair.evil.trueRoleId === 'eviltwin' && R.active(s, twinPair.evil)) {
       App.winPrompt = { winner: 'evil', reason: '镜像双子规则：善良双子（' + seat + '号）被处决，邪恶阵营获胜' };
     }
     /* 主谋最后一日：有玩家被处决（无论是否死于处决）→ 其所在阵营落败 */
@@ -3662,34 +3872,7 @@ BOTC.UI = (function () {
       return;
     }
 
-    /* 镜像双子：善良双子存活时，邪恶双子不会死亡 */
-    if (p.trueRoleId === 'eviltwin') {
-      var goodTwin = s.players.find(function (x) {
-        return x.alive && x.seat !== seat &&
-          (x.extraMarks || []).some(function (m) { return (m.label || '').indexOf('对立双子') >= 0; }) &&
-          !E.isEvil(x);
-      });
-      if (goodTwin) {
-        enqueueRuleModal(function () {
-          openRuleConfirm({
-            icon: '👯', title: '镜像双子保护',
-            sub: fmtPlayer(p) + ' 是【镜像双子】，其善良阵营的对立双子（' + goodTwin.seat + '号）仍然存活。',
-            lines: ['官方规则：只要善良双子存活，邪恶双子就不会死亡（醉酒/中毒时可裁定失效）。'],
-            options: [
-              { label: '👯 双子保护：处决无效', cls: 'btn btn-amber', onPick: function () {
-                E.log(s, '镜像双子（' + seat + '号）被处决：善良双子（' + goodTwin.seat + '号）仍存活，未死亡。', 'execute');
-                App.confirmExe = null;
-                save(); renderAll();
-              } },
-              { label: '⚖️ 仍然死亡（裁定能力失效）', cls: 'btn confirm-danger', onPick: function () {
-                requestKill(seat, '白天处决', { execute: true });
-              } },
-            ],
-          });
-        });
-        return;
-      }
-    }
+    /* 镜像双子不提供不死保护；其结局阻断由 E.checkWinPrompt / R.evilTwinBlocksGood 统一判定。 */
 
     /* 亡骨魔傀儡：带着亡骨魔标记的爪牙被处决不死 */
     var vigorMark = (p.extraMarks || []).some(function (m) { return m.key === 'vigorkeep'; });
@@ -3787,7 +3970,11 @@ BOTC.UI = (function () {
               save();
               requestKill(nSeat, '女巫诅咒', { noSnapshot: true });
             } },
-            { label: '跳过（裁定诅咒失效）', cls: 'btn btn-ghost' },
+            { label: '无视风险继续（裁定诅咒失效）', cls: 'btn btn-ghost', onPick: function () {
+              E.snapshot(s); removeMark(n, 'witch');
+              E.log(s, fmtPlayer(n) + ' 首次提名触发女巫判定，但说书人裁定不死亡；本次诅咒已消耗。', 'status');
+              save(); renderAll();
+            } },
           ],
         });
       });
@@ -3940,8 +4127,8 @@ BOTC.UI = (function () {
         if (r && r.id === 'klutz') {
           warn += '\n⚠ 目标是【呆瓜】：其死亡后需公开选择一名存活玩家，若选中邪恶玩家，其阵营立即落败。';
         }
-        if (r && r.id !== 'eviltwin' && !E.isEvil(p) &&
-            (p.extraMarks || []).some(function (m) { return (m.label || m.text || '').indexOf('对立双子') >= 0; })) {
+        var executionTwins = R.evilTwinPair(s);
+        if (executionTwins && executionTwins.good.seat === seat && !E.isEvil(executionTwins.good) && executionTwins.evil.trueRoleId === 'eviltwin' && R.active(s, executionTwins.evil)) {
           warn += '\n⚠ 目标是【善良双子】（镜像双子规则）：善良双子被处决，邪恶阵营立即获胜！';
         }
         if (soberAlive('pacifist') && r && !E.isEvil(p)) {
@@ -3990,9 +4177,7 @@ BOTC.UI = (function () {
         onPick: function (id) {
           E.snapshot(s);
           var old = E.roleOf(p);
-          p.trueRoleId = id;
-          if (id !== 'drunk' && id !== 'klutz') p.displayRoleId = null;
-          else if (!p.displayRoleId) p.displayRoleId = 'washerwoman';
+          R.changeRole(s, p.seat, id, { reason: '说书人手动更换' });
           E.log(s, p.seat + '号角色由「' + (old ? old.name : '?') + '」改为「' + BOTC.roleById(id).name + '」（手动）。', 'status');
           App.picker = null; App.wbMode = 'edit';
           save(); renderAll();
@@ -4040,7 +4225,10 @@ BOTC.UI = (function () {
     var pills = el('div', 'pill-grid');
     var pillDefs = [
       { icon: '🧪', label: '中毒', cls: 'p-poison', src: 'poisoner', rem: '中毒',
-        get: function () { return p.statuses.poisoned; }, set: function (v) { p.statuses.poisoned = v; } },
+        get: function () { return p.statuses.poisoned; }, set: function (v) {
+          if (v) E.setPoison(s, p.seat, 'manual');
+          else { p.poisonSources = {}; p.statuses.poisoned = false; p.poisonBy = null; }
+        } },
       { icon: '🍺', label: '醉酒', cls: 'p-drunk', src: null, rem: null,
         get: function () { return p.statuses.drunk; }, set: function (v) { p.statuses.drunk = v; } },
       { icon: '🛡️', label: p.protectBy === 'innkeeper' ? '旅店保护' : (p.protectBy === 'manual' ? '手动保护' : '僧侣保护'),
@@ -4183,10 +4371,10 @@ BOTC.UI = (function () {
     stepper.appendChild(minus); stepper.appendChild(cnt); stepper.appendChild(plus);
     bar.appendChild(stepper);
 
-    var dist = E.distribution(st.count);
-    var hasBaron = st.assignments && st.assignments.some(function (a) { return a.trueRoleId === 'baron'; });
-    var oN = dist.outsider + (hasBaron ? 2 : 0);
-    var tN = dist.townsfolk - (hasBaron ? 2 : 0);
+    var setupRoleIds = (st.assignments || []).map(function (a) { return a.trueRoleId; });
+    var dist = E.adjustedDistribution(st.count, setupRoleIds);
+    var oN = dist.outsider;
+    var tN = dist.townsfolk;
     var chips = el('div', 'dist-chips');
     chips.innerHTML =
       '<span class="dist-chip t">镇民 <b>' + tN + '</b></span>' +
@@ -4460,7 +4648,7 @@ BOTC.UI = (function () {
   function validateSetup(st) {
     if (!st.assignments || st.assignments.length !== st.count) return '正在生成角色分配…';
     if (st.assignments.some(function (a) { return !a.trueRoleId; })) return '还有座位未分配角色（点击座位卡片选择）。';
-    var dist = E.distribution(st.count);
+    var dist = E.adjustedDistribution(st.count, st.assignments.map(function (a) { return a.trueRoleId; }));
     var cnt = { townsfolk: 0, outsider: 0, minion: 0, demon: 0 };
     var seen = {};
     st.assignments.forEach(function (a) {
@@ -4471,12 +4659,15 @@ BOTC.UI = (function () {
     });
     var dup = Object.keys(seen).filter(function (k) { return seen[k] > 1; });
     if (dup.length) return '角色重复：' + dup.map(function (k) { return BOTC.roleById(k).name; }).join('、');
-    var baron = st.assignments.some(function (a) { return a.trueRoleId === 'baron'; });
-    var expO = dist.outsider + (baron ? 2 : 0);
-    var expT = dist.townsfolk - (baron ? 2 : 0);
+    var expO = dist.outsider;
+    var expT = dist.townsfolk;
+    var setupNotes = [];
+    if (st.assignments.some(function (a) { return a.trueRoleId === 'baron'; })) setupNotes.push('男爵+2');
+    if (st.assignments.some(function (a) { return a.trueRoleId === 'fanggu'; })) setupNotes.push('方古+1');
+    if (st.assignments.some(function (a) { return a.trueRoleId === 'vigormortis'; })) setupNotes.push('亡骨魔-1');
     if (cnt.demon !== 1) return '恶魔必须恰好 1 名（当前 ' + cnt.demon + '）。';
     if (cnt.minion !== dist.minion) return '爪牙应为 ' + dist.minion + ' 名（当前 ' + cnt.minion + '）。';
-    if (cnt.outsider !== expO) return '外来者应为 ' + expO + ' 名（当前 ' + cnt.outsider + (baron ? '，含男爵+2' : '') + '）。';
+    if (cnt.outsider !== expO) return '外来者应为 ' + expO + ' 名（当前 ' + cnt.outsider + (setupNotes.length ? '，含' + setupNotes.join('、') : '') + '）。';
     if (cnt.townsfolk !== expT) return '镇民应为 ' + expT + ' 名（当前 ' + cnt.townsfolk + '）。';
     if (st.assignments.some(function (a) {
       return (a.trueRoleId === 'drunk' || a.trueRoleId === 'klutz') && !a.displayRoleId;

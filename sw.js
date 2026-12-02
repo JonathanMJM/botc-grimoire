@@ -5,10 +5,10 @@
    激活时会自动删除全部旧版本缓存，保证手机/平板浏览器
    在 Cloudflare 更新后不会一直被强缓存卡在旧版本。
    ============================================================ */
-var VERSION = 'v2026.11.26.2';
+var VERSION = 'v1.1.0';
 var CACHE = 'botc-grimoire-' + VERSION;
 
-/* 预缓存清单：覆盖应用全部核心静态资源（含 964KB 拼音表与剧本数据） */
+/* 预缓存清单：覆盖应用全部核心静态资源（含内置拼音码表、兼容原始码表与剧本数据） */
 var CORE = [
   './',
   './index.html',
@@ -16,10 +16,12 @@ var CORE = [
   './manifest.webmanifest',
   './icon.svg',
   './pinyin.txt',
+  './src/pinyin_data.js',
   './src/pinyin.js',
   './src/data_tb.js',
   './src/data_scripts.js',
   './src/engine.js',
+  './src/rules_bmr.js',
   './src/ui.js',
   './src/main.js',
 ];

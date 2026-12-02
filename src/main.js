@@ -1,6 +1,6 @@
 /* ============================================================
    main.js — 启动入口
-   加载顺序：data_tb.js → engine.js → ui.js → main.js
+   加载顺序：data_tb.js → data_scripts.js → engine.js → rules_bmr.js → ui.js → main.js
    （纯 <script> 标签，无构建步骤，file:// 直接打开亦可运行）
    ============================================================ */
 (function () {

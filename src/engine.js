@@ -182,8 +182,21 @@ BOTC.Engine = (function () {
     return d ? { townsfolk: d[0], outsider: d[1], minion: d[2], demon: d[3] } : null;
   }
 
-  /* 随机分配：基于当前激活剧本的角色池；
-     含男爵 +2 外来者修正、酒鬼"以为的角色"、占卜师干扰项、3 个恶魔伪装 */
+  function adjustedDistribution(count, roleIds) {
+    var d = distribution(count);
+    if (!d) return null;
+    var ids = roleIds || [];
+    var delta = 0;
+    if (ids.indexOf('baron') >= 0) delta += 2;
+    if (ids.indexOf('fanggu') >= 0) delta += 1;
+    if (ids.indexOf('vigormortis') >= 0) delta -= 1;
+    var outsiders = Math.max(0, d.outsider + delta);
+    d.townsfolk += d.outsider - outsiders;
+    d.outsider = outsiders;
+    return d;
+  }
+
+  /* 随机分配：基于当前激活剧本的角色池；含全部开局外来者修正、信念身份与恶魔伪装。 */
   function randomAssign(count) {
     var dist = distribution(count);
     if (!dist) return null;
@@ -196,13 +209,10 @@ BOTC.Engine = (function () {
 
     var demon = shuffle(byTeam.demon)[0];
     var minions = shuffle(byTeam.minion).slice(0, Math.min(dist.minion, byTeam.minion.length));
+    dist = adjustedDistribution(count, minions.concat([demon]));
 
     var outsiderNeed = dist.outsider;
     var townsfolkNeed = dist.townsfolk;
-    if (minions.indexOf('baron') >= 0) { // 男爵：+2 外来者，-2 镇民
-      outsiderNeed += 2;
-      townsfolkNeed -= 2;
-    }
 
     var outsiderPool = shuffle(byTeam.outsider);
     var outsiders = outsiderPool.slice(0, Math.min(outsiderNeed, outsiderPool.length));
@@ -395,6 +405,9 @@ BOTC.Engine = (function () {
     if (!poisonerAlive) clearPoisonBy(state, 'poisoner');
     /* 今晚实际被唤醒名单（侍女/数学家统计口径）：随夜重置，由确认流程逐个记录 */
     state.nightWoken = [];
+    state.nightFloor = -1;
+    state.nightSuppressed = {};
+    if (BOTC.Rules) BOTC.Rules.reconcile(state);
     log(state, '进入第 ' + state.nightCount + ' 夜' + (nightType(state) === 'first' ? '（首夜）' : '') + '。', 'phase');
   }
 
@@ -449,10 +462,15 @@ BOTC.Engine = (function () {
       var isDrunkBelief = (p.trueRoleId === 'drunk' || p.trueRoleId === 'lunatic' ||
         (p.trueRoleId === 'klutz' && !!p.displayRoleId));
 
+      /* 限次与日期门控：已耗尽的裁缝不再唤醒；杂耍师仅在首个白天后的夜晚结算。 */
+      if (acting.id === 'seamstress' && (p.seamstressUsed || (p.trueRoleId === 'seamstress' && p.abilityUsed))) return;
+      if (acting.id === 'juggler' && type === 'other' && state.dayCount !== 1) return;
+      if ((p.trueRoleId === 'sweetheart' || p.trueRoleId === 'barber') && !p.statuses.diedTonight) return;
+
       // —— 条件型：贤者（被恶魔杀死的当晚才唤醒）——
       if (p.trueRoleId === 'sage') {
         if (type === 'other' && p.statuses.diedTonight &&
-            /恶魔|普卡|僵怖|沙巴洛斯|珀|方古|诺-达鲺|涡流|亡骨魔/.test(p.deathCause || '')) {
+            (p.killedByDemonSeat != null || /恶魔|普卡|僵怖|沙巴洛斯|珀|方古|诺-达鲺|涡流|亡骨魔/.test(p.deathCause || ''))) {
           steps.push({
             key: 'role:' + p.seat + ':sage', kind: 'role',
             roleId: 'sage', seat: p.seat, deadWake: true,
@@ -526,14 +544,11 @@ BOTC.Engine = (function () {
       }
       if (order == null || acting.wake === 'none') return;
 
-      // 只排入：存活者，或今晚刚死者（届时弹灰色跳过卡）
-      // 例外：亡骨魔杀死的爪牙（vigorkeep 标记）死亡后仍保留能力，继续参与夜序——
-      // 官方：仅当亡骨魔仍存活、傀儡仍是爪牙角色、且傀儡未醉酒/中毒时才保留能力
+      // 存活者正常排入；今晚待死者保留灰色跳过卡。亡骨魔傀儡即使早已死亡，
+      // 只要亡骨魔仍存活且清醒健康就继续唤醒（傀儡自身醉毒时照常唤醒但能力失效）。
       if (!p.alive && !p.statuses.diedTonight) {
-        var vigorKeep = (p.extraMarks || []).some(function (m) { return m.key === 'vigorkeep'; });
-        var vigorAlive = state.players.some(function (x) { return !isDeadForRule(x) && x.trueRoleId === 'vigormortis'; });
-        var puppetSober = !p.statuses.drunk && !p.statuses.poisoned;
-        if (!(vigorKeep && vigorAlive && puppetSober && trueRole && trueRole.team === 'minion')) return;
+        var puppetActs = BOTC.Rules && BOTC.Rules.vigorPuppetActs(state, p);
+        if (!puppetActs) return;
       }
 
       steps.push({
@@ -558,11 +573,17 @@ BOTC.Engine = (function () {
     return fixed.concat(normal);
   }
 
-  // 剩余待执行步骤（重算后剔除已完成 key）
+  // 剩余待执行步骤：剔除已完成、被转换规则明确跳过，以及夜序已经经过的节点。
   function pendingSteps(state) {
     var done = {};
     state.nightDone.forEach(function (k) { done[k] = 1; });
-    return buildNightQueue(state).filter(function (s) { return !done[s.key]; });
+    var suppressed = state.nightSuppressed || {};
+    var floor = state.nightFloor == null ? -1 : state.nightFloor;
+    return buildNightQueue(state).filter(function (s) {
+      if (done[s.key] || suppressed[s.key]) return false;
+      if (s.kind === 'role' && s.order != null && s.order < floor) return false;
+      return true;
+    });
   }
 
   function currentStep(state) {
@@ -572,6 +593,12 @@ BOTC.Engine = (function () {
 
   function completeStep(state, key) {
     if (state.nightDone.indexOf(key) < 0) state.nightDone.push(key);
+    var parts = String(key).split(':');
+    if (parts[0] === 'role') {
+      var r = BOTC.roleById(parts.slice(2).join(':'));
+      var order = r && r.nightOrder ? r.nightOrder[nightType(state)] : null;
+      if (order != null) state.nightFloor = Math.max(state.nightFloor == null ? -1 : state.nightFloor, order);
+    }
   }
 
   function nightProgress(state) {
@@ -612,23 +639,36 @@ BOTC.Engine = (function () {
   function setPoison(state, seat, source) {
     var t = seatOf(state, seat);
     if (!t) return;
+    source = source || 'manual';
+    t.poisonSources = t.poisonSources || {};
+    if (!Object.keys(t.poisonSources).length && t.statuses.poisoned && t.poisonBy) {
+      t.poisonSources[t.poisonBy] = true;
+    }
+    t.poisonSources[source] = true;
     t.statuses.poisoned = true;
-    t.poisonBy = source || 'manual';
+    t.poisonBy = source;
   }
   function clearPoisonBy(state, source) {
     state.players.forEach(function (p) {
-      if (p.statuses.poisoned && (p.poisonBy || 'poisoner') === source) {
-        p.statuses.poisoned = false;
-        p.poisonBy = null;
+      p.poisonSources = p.poisonSources || {};
+      if (!Object.keys(p.poisonSources).length && p.statuses.poisoned) {
+        p.poisonSources[p.poisonBy || 'poisoner'] = true;
       }
+      Object.keys(p.poisonSources).forEach(function (key) {
+        if (key === source || key.indexOf(source + ':') === 0) delete p.poisonSources[key];
+      });
+      var remaining = Object.keys(p.poisonSources);
+      p.statuses.poisoned = remaining.length > 0;
+      p.poisonBy = remaining.length ? remaining[remaining.length - 1] : null;
     });
   }
-  function applyPoison(state, seat) {
-    /* 投毒者每夜换目标：先清掉自己上一晚的毒（不影响其他来源的中毒） */
-    clearPoisonBy(state, 'poisoner');
+  function applyPoison(state, seat, sourceSeat) {
+    /* 每名投毒者独立换目标；毒源可叠加，不因其他来源清醒而误解除。 */
+    var source = sourceSeat == null ? 'poisoner' : 'poisoner:' + sourceSeat;
+    clearPoisonBy(state, source);
     var t = seatOf(state, seat);
     if (t) {
-      setPoison(state, seat, 'poisoner');
+      setPoison(state, seat, source);
       log(state, '投毒者选择了 ' + tag(t) + '：今晚及明天白天中毒。', 'night');
     }
   }
@@ -708,7 +748,11 @@ BOTC.Engine = (function () {
       if (!t) return;
       var m = ef.marks || {};
       var changes = [];
-      if (m.poisoned != null) { t.statuses.poisoned = !!m.poisoned; changes.push('中毒' + (m.poisoned ? '✔' : '✘')); }
+      if (m.poisoned != null) {
+        if (m.poisoned) setPoison(state, t.seat, 'manual');
+        else { t.poisonSources = {}; t.statuses.poisoned = false; t.poisonBy = null; }
+        changes.push('中毒' + (m.poisoned ? '✔' : '✘'));
+      }
       if (m.drunk != null) { t.statuses.drunk = !!m.drunk; changes.push('醉酒' + (m.drunk ? '✔' : '✘')); }
       if (m.protectedTonight != null) {
         t.statuses.protectedTonight = !!m.protectedTonight;
@@ -763,8 +807,13 @@ BOTC.Engine = (function () {
       state.outsiderDeathMark = { seat: seat, day: state.dayCount, consumed: false };
     }
     deathSideEffects(state, t);
+    if (pending) {
+      state.nightEvents = state.nightEvents || [];
+      state.nightEvents.push({ type: 'death', night: state.nightCount, seat: seat, cause: cause || '夜间死亡' });
+    }
     log(state, tag(t) + (pending ? ' 今夜待死（' : ' 死亡（') + (cause || '未知原因') + '）' +
       (pending ? '，将在进入白天时统一结算。' : '。'), 'death');
+    if (BOTC.Rules) BOTC.Rules.reconcile(state);
   }
 
   /* 死亡结算弹窗确认后调用：统一把今夜待死者落地为正式死亡 */
@@ -789,7 +838,12 @@ BOTC.Engine = (function () {
     t.alive = true;
     t.statuses.diedTonight = false;
     t.deathCause = null;
+    if (state.phase === 'night') {
+      state.nightEvents = state.nightEvents || [];
+      state.nightEvents.push({ type: 'revive', night: state.nightCount, seat: seat });
+    }
     log(state, tag(t) + (cancelPending ? ' 的今夜待死状态已取消。' : ' 被说书人手动复活。'), 'status');
+    if (BOTC.Rules) BOTC.Rules.reconcile(state);
   }
 
   function execute(state, seat) {
@@ -809,6 +863,7 @@ BOTC.Engine = (function () {
     }
     deathSideEffects(state, t);
     log(state, '白天处决：' + tag(t) + ' 被处决。', 'execute');
+    if (BOTC.Rules) BOTC.Rules.reconcile(state);
     return r && r.id === 'saint' ? 'saint' : null;
   }
 
@@ -842,6 +897,8 @@ BOTC.Engine = (function () {
     t.trueRoleId = 'imp';
     t.displayRoleId = null;
     t.statuses.poisoned = false;
+    t.poisonSources = {};
+    t.poisonBy = null;
     log(state, oldName + '（' + t.seat + '号）转变为新的小恶魔。', 'night');
   }
 
@@ -995,6 +1052,9 @@ BOTC.Engine = (function () {
       /* 主谋（黯月初升）：恶魔被处决时若主谋存活且清醒健康，游戏不立即结束——
          官方：额外一天一夜覆盖常规规则，善良不因杀恶魔获胜，邪恶也不因仅剩2人获胜 */
       if (mastermindBlocksWin(state)) return null;
+      /* 镜像双子：只有两名双子都存活且邪恶双子能力正常时才阻止善良获胜。
+         任一双子死亡、邪恶双子变身或醉毒时均不再阻断结局。 */
+      if (BOTC.Rules && BOTC.Rules.evilTwinBlocksGood(state)) return null;
       return { winner: 'good', reason: '恶魔已全部死亡（无红唇女郎等接棒）' };
     }
     /* 官方：旅行者不计入"仅剩两名玩家存活"的胜负判定 */
@@ -1069,6 +1129,7 @@ BOTC.Engine = (function () {
     snapshot: snapshot,
     undo: undo,
     distribution: distribution,
+    adjustedDistribution: adjustedDistribution,
     randomAssign: randomAssign,
     newGame: newGame,
     nightType: nightType,

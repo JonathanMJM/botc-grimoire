@@ -11,13 +11,15 @@ blood/                        ← 部署根目录（pages_build_output_dir = "."
 ├── index.html                入口（引用均为 ./ 相对路径，任意子路径可部署）
 ├── style.css                 暗色液态玻璃主题
 ├── src/
-│   ├── pinyin.js             拼音首字母搜索（localStorage 缓存 + fetch ./pinyin.txt）
+│   ├── pinyin_data.js        完整内置拼音码表（首次打开/离线/file:// 直接可用）
+│   ├── pinyin.js             拼音首字母搜索（内置优先，缓存/fetch/本地文件兜底）
 │   ├── data_tb.js            《暗流涌动》27 角色官中数据
 │   ├── data_scripts.js       《黯月初升》《梦殒春宵》等剧本数据
 │   ├── engine.js             游戏引擎（夜序/死亡/胜负）
+│   ├── rules_bmr.js          《梦殒春宵》持续状态/变身/信息/夜间审计联动
 │   ├── ui.js                 全部界面与交互
 │   └── main.js               启动入口
-├── pinyin.txt                全字库拼音码表（约 964KB，离线必备）
+├── pinyin.txt                原始全字库拼音码表（内置码表的兼容兜底）
 ├── manifest.webmanifest      PWA 清单（可"添加到主屏"）
 ├── icon.svg                  应用图标
 ├── sw.js                     Service Worker（版本化离线缓存）
@@ -78,7 +80,7 @@ npx wrangler pages deploy . --project-name=botc-grimoire
 
 - [ ] 打开 `https://<项目>.pages.dev`，配板→入夜→白天流程正常
 - [ ] DevTools → Application → Service Workers 显示已注册
-- [ ] Application → Cache Storage 出现 `botc-grimoire-v*`，含 `pinyin.txt`
-- [ ] 角色选择器输入 `xyf` 能搜到"洗衣妇"（拼音表加载成功）
+- [ ] Application → Cache Storage 出现 `botc-grimoire-v1.1.0`，含 `pinyin_data.js` 与 `rules_bmr.js`
+- [ ] 角色选择器输入 `xyf` 能搜到"洗衣妇"（内置拼音表加载成功，无网络也可）
 - [ ] 开一局后断网刷新，页面仍可打开（离线缓存生效）
 - [ ] 手机浏览器"添加到主屏"后图标/启动画面正常
